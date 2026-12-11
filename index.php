@@ -1,6 +1,6 @@
 <?php
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
+ini_set('display_errors', getenv('APP_DEBUG') === '1' ? '1' : '0');
+ini_set('display_startup_errors', getenv('APP_DEBUG') === '1' ? '1' : '0');
 error_reporting(E_ALL);
 
 /**
@@ -143,6 +143,9 @@ if (strpos($route, '/app/') === 0 || $route === '/app') {
     require_once __DIR__ . '/routes/withdraw.php';
 } elseif (strpos($route, '/admin/') === 0 || $route === '/admin') {
     require_once __DIR__ . '/routes/admin.php';
+} elseif ($route === '/debug/auth' && getenv('ALLOW_TEST_ENDPOINTS') !== '1') {
+    http_response_code(404);
+    echo json_encode(['error' => 'Endpoint not found', 'route' => $route]);
 } elseif ($route === '/debug/auth') {
     // Full diagnostic endpoint — shows every HMAC step
     $initRaw = isset($requestData['initData']) ? $requestData['initData'] : '';

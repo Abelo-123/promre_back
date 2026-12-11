@@ -47,6 +47,14 @@ function getCachedData($key, $ttl = 3600) {
     return null;
 }
 
+function isValidServiceList($data) {
+    if (!is_array($data) || !array_is_list($data) || count($data) === 0) return false;
+    foreach ($data as $svc) {
+        if (is_array($svc) && isset($svc['service'], $svc['name'], $svc['category'])) return true;
+    }
+    return false;
+}
+
 function setCachedData($key, $payload) {
     global $cacheDir;
     $cacheFile = "{$cacheDir}/cache_{$key}.json";
@@ -78,10 +86,18 @@ function fetchUpstreamServices() {
         
         if ($res['code'] === 200 && !empty($res['body'])) {
             $data = json_decode($res['body'], true);
-            if (is_array($data)) {
-                return $data;
-            } elseif (is_array($data) && isset($data['error'])) {
-                $lastError = $data['error'];
+            // Upstream errors are objects like {"error": "..."}: never treat
+            // or cache them as a service list (that made categories empty).
+            if (is_array($data) && isset($data['error'])) {
+                $lastError = is_string($data['error']) ? $data['error'] : 'Upstream provider error';
+            } elseif (is_array($data) && array_is_list($data)) {
+                $valid = array_values(array_filter($data, function($svc) {
+                    return is_array($svc) && isset($svc['service'], $svc['name'], $svc['category']);
+                }));
+                if (count($valid) > 0) return $valid;
+                $lastError = 'Upstream provider returned no services';
+            } else {
+                $lastError = 'Upstream provider returned an unexpected response';
             }
         } else {
             $lastError = !empty($res['error']) ? $res['error'] : "HTTP Code {$res['code']}";
@@ -169,6 +185,7 @@ if ($route === '/categories') {
         $rawServices = null;
         if (!$forceRefresh) {
             $rawServices = getCachedData('upstream_services', 3600);
+            if ($rawServices && !isValidServiceList($rawServices)) $rawServices = null;
         }
         
         if (!$rawServices) {
@@ -186,7 +203,8 @@ if ($route === '/categories') {
         
         // Extract Categories from enabled services
         $categoriesSet = [];
-        foreach ($rawServices as $svc) {
+        foreach ((array)$rawServices as $svc) {
+            if (!is_array($svc) || !isset($svc['service'])) continue;
             $svcId = (int)$svc['service'];
             if (in_array($svcId, $disabledServiceIds)) {
                 continue;
@@ -246,8 +264,8 @@ if ($route === '/categories') {
         $staleCache = getCachedData('upstream_services', 86400 * 365);
         if ($staleCache) {
             $categoriesSet = [];
-            foreach ($staleCache as $svc) {
-                if (!empty($svc['category'])) {
+            foreach ((array)$staleCache as $svc) {
+                if (is_array($svc) && !empty($svc['category'])) {
                     $categoriesSet[] = $svc['category'];
                 }
             }
@@ -316,6 +334,7 @@ if ($route === '/services') {
         $rawServices = null;
         if (!$forceRefresh) {
             $rawServices = getCachedData('upstream_services', 3600);
+            if ($rawServices && !isValidServiceList($rawServices)) $rawServices = null;
         }
         if (!$rawServices) {
             try {
@@ -332,7 +351,8 @@ if ($route === '/services') {
 
         // 2. Centralized formatter
         $processed = [];
-        foreach ($rawServices as $svc) {
+        foreach ((array)$rawServices as $svc) {
+            if (!is_array($svc) || !isset($svc['service'])) continue;
             $svcId = (int)$svc['service'];
             $custom = isset($customPricingMap[$svcId]) ? $customPricingMap[$svcId] : null;
             
@@ -421,6 +441,7 @@ if ($route === '/services/top') {
 
         // Fetch raw services
         $rawServices = getCachedData('upstream_services', 3600);
+        if ($rawServices && !isValidServiceList($rawServices)) $rawServices = null;
         if (!$rawServices) {
             $rawServices = fetchUpstreamServices();
             setCachedData('upstream_services', $rawServices);
@@ -438,7 +459,8 @@ if ($route === '/services/top') {
 
         // Filter and transform
         $topServices = [];
-        foreach ($rawServices as $svc) {
+        foreach ((array)$rawServices as $svc) {
+            if (!is_array($svc) || !isset($svc['service'])) continue;
             $svcId = (int)$svc['service'];
             if (in_array($svcId, $recommendedIds)) {
                 $numericRate = (float)$svc['rate'];

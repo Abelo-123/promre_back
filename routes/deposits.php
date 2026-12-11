@@ -711,6 +711,11 @@ if (
     $route === '/simulate-deposit' || 
     $route === '/api/simulate-deposit'
 ) {
+    if (getenv('ALLOW_TEST_ENDPOINTS') !== '1') {
+        http_response_code(404);
+        echo json_encode(['success' => false, 'error' => 'Endpoint not found']);
+        exit;
+    }
     try {
         $amount = isset($requestData['amount']) ? (float)$requestData['amount'] : 250.0;
         $userId = isset($requestData['user_id']) ? (string)$requestData['user_id'] : (isset($requestData['tg_id']) ? (string)$requestData['tg_id'] : '5928771903');
