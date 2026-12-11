@@ -740,7 +740,7 @@ if ($route === '/admin/reseller/withdraw-deposit' && $method === 'POST') {
         $joadminUrl = rtrim($env('JOADMIN_SERVER_URL', 'https://padmin121-1.onrender.com'), '/');
         $joadminApiKey = $env('JOADMIN_API_KEY', '');
         $resellerId = $env('RESELLER_ID', 'primore');
-        $siteUrl = $env('SITE_URL', 'https://promre-back.onrender.com');
+        $siteUrl = $env('SITE_URL', 'https://promre-back-neh2.onrender.com');
         $baseUrl = strpos($siteUrl, 'http') === 0 ? $siteUrl : "https://{$siteUrl}";
         $callbackUrl = "{$baseUrl}/api/admin/reseller/withdrawal/callback";
 
@@ -890,7 +890,7 @@ if ($route === '/admin/reseller/deposit/init' && $method === 'POST') {
 
         $chapaSecretKey = $envGetter('CHAPA_SECRET_KEY', 'CHASECK-WGUq6JVPIxSmjVSWTebh5UOOcshNscEd');
         $chapaBaseUrl = rtrim($envGetter('CHAPA_BASE_URL', 'https://api.chapa.co/v1'), '/');
-        $siteUrl = $envGetter('SITE_URL', 'https://promre-back.onrender.com');
+        $siteUrl = $envGetter('SITE_URL', 'https://promre-back-neh2.onrender.com');
         $baseUrl = (strpos($siteUrl, 'http') === 0) ? $siteUrl : "https://{$siteUrl}";
 
         $chapaCallbackUrl = "{$baseUrl}/api/admin/reseller/deposit/callback";
