@@ -65,6 +65,167 @@ function verifyAdminAuth($pdo) {
     }
 }
 
+
+function primoraEnvVar($key, $default = '') {
+    $val = getenv($key);
+    if ($val === false) {
+        $val = $_ENV[$key] ?? $_SERVER[$key] ?? $default;
+    }
+    return (string)$val;
+}
+
+function ensureResellerDepositsTable($pdo) {
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS reseller_deposits (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            amount DECIMAL(10, 2) NOT NULL,
+            tx_ref VARCHAR(255) NOT NULL UNIQUE,
+            status VARCHAR(50) DEFAULT 'pending',
+            chapa_tx_ref VARCHAR(255) DEFAULT NULL,
+            chapa_response TEXT DEFAULT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            completed_at DATETIME DEFAULT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ");
+}
+
+// Shared Chapa reseller top-up verification for the public callback and the
+// admin verify polling route. Credits ONLY the canonical reseller balance
+// (reseller_balance_primore) and never increases withdrawable total_deposit:
+// a reseller top-up is working capital, not customer deposit money.
+// Idempotent: the deposit row is locked and credited at most once.
+function processResellerChapaDeposit($pdo, $requestData) {
+    $txRef = isset($requestData['trx_ref']) ? trim((string)$requestData['trx_ref'])
+        : (isset($requestData['tx_ref']) ? trim((string)$requestData['tx_ref']) : '');
+    if ($txRef === '') {
+        return [400, ['success' => false, 'message' => 'Missing tx_ref']];
+    }
+
+    // Env var takes precedence; legacy fallback unchanged until owner-approved rotation.
+    $chapaSecretKey = primoraEnvVar('CHAPA_SECRET_KEY', 'CHASECK-WGUq6JVPIxSmjVSWTebh5UOOcshNscEd');
+    $chapaBaseUrl = rtrim(primoraEnvVar('CHAPA_BASE_URL', 'https://api.chapa.co/v1'), '/');
+
+    try {
+        ensureResellerDepositsTable($pdo);
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare('SELECT status, amount FROM reseller_deposits WHERE tx_ref = :tx_ref FOR UPDATE');
+        $stmt->execute(['tx_ref' => $txRef]);
+        $deposit = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$deposit) {
+            $pdo->rollBack();
+            return [404, ['success' => false, 'message' => 'Deposit not found']];
+        }
+        if ($deposit['status'] === 'success') {
+            $balance = fetchPrimaryResellerBalance($pdo, false);
+            $pdo->rollBack();
+            return [200, [
+                'success' => true,
+                'message' => 'Already processed',
+                'reseller_balance' => (float)number_format($balance, 2, '.', ''),
+                'reseller_balance_primore' => (float)number_format($balance, 2, '.', '')
+            ]];
+        }
+
+        $url = "{$chapaBaseUrl}/transaction/verify/" . urlencode($txRef) . "?_t=" . time();
+        $res = function_exists('curlRequest')
+            ? curlRequest('GET', $url, [
+                "Authorization: Bearer {$chapaSecretKey}",
+                "Cache-Control: no-cache"
+            ], null, 20)
+            : ['code' => 0, 'body' => ''];
+
+        $verifyData = json_decode($res['body'] ?? '', true);
+        $data = is_array($verifyData['data'] ?? null) ? $verifyData['data'] : [];
+        $chapaStatus = strtolower((string)($data['status'] ?? ''));
+        $isSuccess = ($res['code'] ?? 0) === 200 && in_array($chapaStatus, ['success', 'paid'], true);
+
+        if (!$isSuccess) {
+            $isFailed = in_array($chapaStatus, ['failed', 'cancelled', 'canceled', 'rejected'], true)
+                || strpos($chapaStatus, 'reject') !== false
+                || strpos($chapaStatus, 'cancel') !== false;
+            if ($isFailed) {
+                $stmt = $pdo->prepare("UPDATE reseller_deposits SET status = 'failed' WHERE tx_ref = :tx_ref AND status <> 'success'");
+                $stmt->execute(['tx_ref' => $txRef]);
+            }
+            $pdo->commit();
+            return [200, [
+                'success' => false,
+                'message' => $isFailed ? 'failed' : 'pending',
+                'error' => $isFailed
+                    ? 'Payment was declined or cancelled by user.'
+                    : 'Payment verification pending. Please complete transaction on your phone.'
+            ]];
+        }
+
+        // Verify the paid transaction is exactly this deposit: same tx_ref,
+        // ETB currency, and the amount recorded at init. No credit on mismatch.
+        $verifiedTxRef = (string)($data['tx_ref'] ?? $data['trx_ref'] ?? '');
+        $verifiedCurrency = strtoupper((string)($data['currency'] ?? ''));
+        $verifiedAmount = isset($data['amount']) ? (float)$data['amount'] : null;
+        $expectedAmount = (float)$deposit['amount'];
+        if (($verifiedTxRef !== '' && $verifiedTxRef !== $txRef)
+            || $verifiedCurrency !== 'ETB'
+            || $verifiedAmount === null
+            || abs($verifiedAmount - $expectedAmount) > 0.01) {
+            $pdo->rollBack();
+            error_log('[reseller-deposit] Chapa verify mismatch for tx_ref ' . $txRef);
+            return [400, ['success' => false, 'message' => 'Payment verification mismatch']];
+        }
+
+        $chapaRef = (string)($data['reference'] ?? '');
+        $stmt = $pdo->prepare("UPDATE reseller_deposits SET status = 'success', chapa_tx_ref = :chapa_ref, chapa_response = :resp, completed_at = NOW() WHERE tx_ref = :tx_ref AND status <> 'success'");
+        $stmt->execute(['chapa_ref' => $chapaRef, 'resp' => json_encode($verifyData), 'tx_ref' => $txRef]);
+        if ($stmt->rowCount() !== 1) {
+            $balance = fetchPrimaryResellerBalance($pdo, false);
+            $pdo->rollBack();
+            return [200, ['success' => true, 'message' => 'Already processed',
+                'reseller_balance' => (float)number_format($balance, 2, '.', ''),
+                'reseller_balance_primore' => (float)number_format($balance, 2, '.', '')]];
+        }
+
+        $currentBalance = fetchPrimaryResellerBalance($pdo, true);
+        $newBalance = (float)normalizePrimaryResellerBalanceValue($currentBalance + $expectedAmount);
+        $canonicalKey = getPrimaryResellerBalanceKey();
+        $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value, created_at) VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE setting_value = ?");
+        $stmt->execute([$canonicalKey, normalizePrimaryResellerBalanceValue($newBalance), normalizePrimaryResellerBalanceValue($newBalance)]);
+        // Keep the legacy generic key in sync with the canonical value so no
+        // reader sees a stale, separately-credited balance.
+        if ($canonicalKey !== 'reseller_balance') {
+            $stmt->execute(['reseller_balance', normalizePrimaryResellerBalanceValue($newBalance), normalizePrimaryResellerBalanceValue($newBalance)]);
+        }
+        auditPrimaryResellerBalanceChange($pdo, $currentBalance, $newBalance, 'chapa_reseller_deposit:' . $txRef);
+        $pdo->commit();
+
+        require_once __DIR__ . '/../helpers/paxyoo_notify.php';
+        notifyPaxyooAdminBalanceChange($pdo);
+
+        return [200, [
+            'success' => true,
+            'message' => 'Deposit credited successfully',
+            'reseller_balance' => (float)number_format($newBalance, 2, '.', ''),
+            'reseller_balance_primore' => (float)number_format($newBalance, 2, '.', '')
+        ]];
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('[reseller-deposit] ' . $e->getMessage());
+        return [500, ['success' => false, 'message' => 'System error']];
+    }
+}
+
+function normalizeWithdrawalMethod($raw) {
+    $key = preg_replace('/[^a-z]/', '', strtolower(trim((string)$raw)));
+    $map = [
+        'telebirr' => 'Telebirr',
+        'cbebirr' => 'CBE Birr',
+        'cbe' => 'CBE Birr',
+        'mpesa' => 'M-Pesa',
+    ];
+    return $map[$key] ?? null;
+}
+
 $method = $_SERVER['REQUEST_METHOD'];
 
 // Public route: /admin/login
@@ -77,6 +238,115 @@ if ($route === '/admin/login' && $method === 'POST') {
     } else {
         http_response_code(401);
         echo json_encode(['success' => false, 'error' => 'Invalid password']);
+        exit;
+    }
+}
+
+
+// Public route: Chapa reseller-deposit callback. No admin password: crediting
+// requires server-side Chapa verification of tx_ref, amount and currency.
+if ($route === '/admin/reseller/deposit/callback' && in_array($method, ['GET', 'POST'], true)) {
+    header('Content-Type: application/json');
+    if ($method === 'POST') {
+        $headers = array_change_key_case(getallheaders() ?: [], CASE_LOWER);
+        $signature = $headers['chapa-signature'] ?? null;
+        if ($signature) {
+            $secret = primoraEnvVar('CHAPA_SECRET_KEY', 'CHASECK-WGUq6JVPIxSmjVSWTebh5UOOcshNscEd');
+            $rawPost = file_get_contents('php://input');
+            if ($secret === '' || !hash_equals(hash_hmac('sha256', $rawPost, $secret), (string)$signature)) {
+                http_response_code(401);
+                echo json_encode(['success' => false, 'message' => 'Invalid signature']);
+                exit;
+            }
+        }
+    }
+    [$code, $payload] = processResellerChapaDeposit($pdo, $requestData);
+    http_response_code($code);
+    echo json_encode($payload);
+    exit;
+}
+
+// Main-admin withdrawal callback (mark sent / declined). Authenticated with
+// the shared JOADMIN_API_KEY (x-api-key header or api_key field), fail closed
+// when the key is not configured. Idempotent; decline refunds total_deposit
+// exactly once, sent never refunds.
+if ($route === '/admin/reseller/withdrawal/callback' && $method === 'POST') {
+    header('Content-Type: application/json');
+    $expectedKey = primoraEnvVar('JOADMIN_API_KEY', '');
+    if ($expectedKey === '') {
+        $expectedKey = primoraEnvVar('WITHDRAWAL_CALLBACK_API_KEY', '');
+    }
+    $headers = array_change_key_case(getallheaders() ?: [], CASE_LOWER);
+    $providedKey = (string)($headers['x-api-key'] ?? $requestData['api_key'] ?? '');
+    if ($expectedKey === '') {
+        http_response_code(503);
+        echo json_encode(['success' => false, 'error' => 'Withdrawal callback not configured']);
+        exit;
+    }
+    if ($providedKey === '' || !hash_equals($expectedKey, $providedKey)) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Unauthorized']);
+        exit;
+    }
+
+    $localId = (int)($requestData['local_id'] ?? $requestData['id'] ?? 0);
+    $joadminId = (int)($requestData['joadmin_request_id'] ?? $requestData['request_id'] ?? 0);
+    $statusRaw = strtolower(trim((string)($requestData['status'] ?? '')));
+    $statusMap = [
+        'sent' => 'sent', 'done' => 'sent', 'completed' => 'sent', 'paid' => 'sent', 'approved' => 'sent',
+        'declined' => 'declined', 'rejected' => 'declined', 'failed' => 'declined', 'cancelled' => 'declined', 'canceled' => 'declined',
+    ];
+    $newStatus = $statusMap[$statusRaw] ?? null;
+    if ($newStatus === null || ($localId <= 0 && $joadminId <= 0)) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'error' => 'local_id or request_id and a valid status are required']);
+        exit;
+    }
+
+    try {
+        $pdo->beginTransaction();
+        if ($localId > 0) {
+            $stmt = $pdo->prepare('SELECT id, amount, status FROM admin_withdrawals WHERE id = ? FOR UPDATE');
+            $stmt->execute([$localId]);
+        } else {
+            $stmt = $pdo->prepare('SELECT id, amount, status FROM admin_withdrawals WHERE joadmin_request_id = ? FOR UPDATE');
+            $stmt->execute([$joadminId]);
+        }
+        $withdrawal = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$withdrawal) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(['success' => false, 'error' => 'Withdrawal not found']);
+            exit;
+        }
+        if (in_array($withdrawal['status'], ['sent', 'done', 'declined', 'rejected'], true)) {
+            $pdo->rollBack();
+            echo json_encode(['success' => true, 'message' => 'Already processed', 'status' => $withdrawal['status'], 'local_id' => (int)$withdrawal['id']]);
+            exit;
+        }
+
+        $stmt = $pdo->prepare('UPDATE admin_withdrawals SET status = ? WHERE id = ?');
+        $stmt->execute([$newStatus, (int)$withdrawal['id']]);
+
+        if ($newStatus === 'declined') {
+            $pdo->exec("INSERT IGNORE INTO settings (setting_key, setting_value) VALUES ('total_deposit', '0')");
+            $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'total_deposit' FOR UPDATE");
+            $stmt->execute();
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            $totalDeposit = $row ? (float)$row['setting_value'] : 0.0;
+            $stmt = $pdo->prepare("UPDATE settings SET setting_value = ? WHERE setting_key = 'total_deposit'");
+            $stmt->execute([number_format($totalDeposit + (float)$withdrawal['amount'], 2, '.', '')]);
+        }
+        $pdo->commit();
+        echo json_encode(['success' => true, 'status' => $newStatus, 'local_id' => (int)$withdrawal['id']]);
+        exit;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('[withdrawal-callback] ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'System error']);
         exit;
     }
 }
@@ -173,6 +443,21 @@ if ($route === '/admin/settings' && $method === 'POST') {
     try {
         $key = $requestData['key'] ?? $requestData['setting_key'] ?? null;
         $val = $requestData['value'] ?? $requestData['setting_value'] ?? '';
+        if ($key === 'min_rate_multiplier') {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Minimum multiplier is controlled by the main admin']);
+            exit;
+        }
+        if ($key === 'rate_multiplier') {
+            $minStmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'min_rate_multiplier' LIMIT 1");
+            $minRow = $minStmt->fetch(PDO::FETCH_ASSOC);
+            $minMultiplier = $minRow && is_numeric($minRow['setting_value']) ? (float)$minRow['setting_value'] : 220.0;
+            if (!is_numeric($val) || (float)$val < $minMultiplier) {
+                http_response_code(422);
+                echo json_encode(['success' => false, 'error' => 'Rate multiplier cannot be below the minimum ' . rtrim(rtrim(number_format($minMultiplier, 2, '.', ''), '0'), '.')]);
+                exit;
+            }
+        }
         if ($key) {
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
             $stmt->execute([$key, (string)$val, (string)$val]);
@@ -334,6 +619,16 @@ if ($route === '/admin/reseller/withdraw-deposit' && $method === 'POST') {
         echo json_encode([
             'success' => false,
             'error' => 'amount, bank_name, and account_number are required'
+        ]);
+        exit;
+    }
+
+    $bankName = normalizeWithdrawalMethod($bankName);
+    if ($bankName === null) {
+        http_response_code(422);
+        echo json_encode([
+            'success' => false,
+            'error' => 'Withdrawal method must be Telebirr, CBE Birr, or M-Pesa'
         ]);
         exit;
     }
@@ -659,233 +954,13 @@ if ($route === '/admin/reseller/deposit/init' && $method === 'POST') {
     exit;
 }
 
-// ─── ROUTE: /admin/reseller/deposit/callback (GET / POST) ────────────
-if ($route === '/admin/reseller/deposit/callback') {
-    header('Content-Type: application/json');
-    $envGetter = function (string $key, string $default = ''): string {
-        $val = getenv($key);
-        if ($val === false) {
-            $val = $_ENV[$key] ?? $_SERVER[$key] ?? $default;
-        }
-        return (string)$val;
-    };
-    $chapaSecretKey = $envGetter('CHAPA_SECRET_KEY', 'CHASECK-WGUq6JVPIxSmjVSWTebh5UOOcshNscEd');
-    $chapaBaseUrl = rtrim($envGetter('CHAPA_BASE_URL', 'https://api.chapa.co/v1'), '/');
-
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $headers = array_change_key_case(getallheaders(), CASE_LOWER);
-        $signature = isset($headers['chapa-signature']) ? $headers['chapa-signature'] : null;
-        if ($signature && $chapaSecretKey) {
-            $rawPost = file_get_contents('php://input');
-            $hash = hash_hmac('sha256', $rawPost, $chapaSecretKey);
-            if ($signature !== $hash) {
-                http_response_code(401);
-                echo "Forbidden";
-                exit;
-            }
-        }
-    }
-
-    $txRef = isset($requestData['trx_ref']) ? $requestData['trx_ref'] : (isset($requestData['tx_ref']) ? $requestData['tx_ref'] : '');
-    if (empty($txRef)) {
-        echo json_encode(['success' => false, 'message' => 'Missing tx_ref']);
-        exit;
-    }
-
-    try {
-        $pdo->beginTransaction();
-        $stmt = $pdo->prepare('SELECT status, amount FROM reseller_deposits WHERE tx_ref = :tx_ref FOR UPDATE');
-        $stmt->execute(['tx_ref' => $txRef]);
-        $depositCheck = $stmt->fetch();
-
-        if (!$depositCheck) {
-            $pdo->rollBack();
-            echo json_encode(['success' => false, 'message' => 'Deposit not found']);
-            exit;
-        }
-        if ($depositCheck['status'] === 'success') {
-            $pdo->rollBack();
-            echo json_encode(['success' => true, 'message' => 'Already processed']);
-            exit;
-        }
-
-        $url = "{$chapaBaseUrl}/transaction/verify/{$txRef}?_t=" . time();
-        $res = function_exists('curlRequest')
-            ? curlRequest('GET', $url, [
-                "Authorization: Bearer {$chapaSecretKey}",
-                "Cache-Control: no-cache"
-            ], null, 20)
-            : ['code' => 0, 'body' => ''];
-
-        $verifyData = json_decode($res['body'], true);
-        $chapaStatus = isset($verifyData['data']['status']) ? strtolower($verifyData['data']['status']) : '';
-        $isSuccess = $res['code'] === 200 && ($chapaStatus === 'success' || $chapaStatus === 'paid');
-
-        if ($isSuccess) {
-            $verifiedAmount = isset($verifyData['data']['amount']) ? (float)$verifyData['data']['amount'] : (float)$depositCheck['amount'];
-            $chapaRef = isset($verifyData['data']['reference']) ? $verifyData['data']['reference'] : '';
-            $responseJson = json_encode($verifyData);
-
-            $stmt = $pdo->prepare("UPDATE reseller_deposits SET status = 'success', chapa_tx_ref = :chapa_ref, chapa_response = :resp, completed_at = NOW() WHERE tx_ref = :tx_ref");
-            $stmt->execute(['chapa_ref' => $chapaRef, 'resp' => $responseJson, 'tx_ref' => $txRef]);
-
-            $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'reseller_balance' LIMIT 1");
-            $stmt->execute();
-            $sRow = $stmt->fetch();
-            $currentBalance = $sRow ? (float)$sRow['setting_value'] : 0.0;
-            $newBalance = $currentBalance + $verifiedAmount;
-
-            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('reseller_balance', :val) ON DUPLICATE KEY UPDATE setting_value = :val_up");
-            $stmt->execute(['val' => (string)$newBalance, 'val_up' => (string)$newBalance]);
-
-            $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'total_deposit' LIMIT 1");
-            $stmt->execute();
-            $tdRow = $stmt->fetch();
-            $currentTotalDeposit = $tdRow ? (float)$tdRow['setting_value'] : 0.0;
-            $newTotalDeposit = $currentTotalDeposit + $verifiedAmount;
-
-            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('total_deposit', :val) ON DUPLICATE KEY UPDATE setting_value = :val_up");
-            $stmt->execute(['val' => (string)$newTotalDeposit, 'val_up' => (string)$newTotalDeposit]);
-
-            $pdo->commit();
-            echo json_encode(['success' => true, 'message' => 'Deposit credited successfully', 'reseller_balance' => $newBalance]);
-        } else {
-            $realStatus = isset($verifyData['data']['status']) ? $verifyData['data']['status'] : 'pending';
-            if (strtolower($realStatus) === 'failed') {
-                $stmt = $pdo->prepare("UPDATE reseller_deposits SET status = 'failed' WHERE tx_ref = :tx_ref");
-                $stmt->execute(['tx_ref' => $txRef]);
-            }
-            $pdo->commit();
-            echo json_encode(['success' => false, 'message' => 'Payment verification pending or failed']);
-        }
-    } catch (Exception $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        echo json_encode(['success' => false, 'message' => 'System error: ' . $e->getMessage()]);
-    }
-    exit;
-}
-
-// ─── ROUTE: /admin/reseller/deposit/verify (POST / GET) ──────────────
+// ─── ROUTE: /admin/reseller/deposit/verify (POST / GET, admin auth) ───
+// Same idempotent crediting as the public Chapa callback.
 if ($route === '/admin/reseller/deposit/verify' && ($method === 'POST' || $method === 'GET')) {
     header('Content-Type: application/json');
-    $txRef = isset($requestData['tx_ref']) ? $requestData['tx_ref'] : null;
-    if (empty($txRef)) {
-        http_response_code(400);
-        echo json_encode(['success' => false, 'message' => 'Missing transaction reference']);
-        exit;
-    }
-
-    $envGetter = function (string $key, string $default = ''): string {
-        $val = getenv($key);
-        if ($val === false) {
-            $val = $_ENV[$key] ?? $_SERVER[$key] ?? $default;
-        }
-        return (string)$val;
-    };
-    $chapaSecretKey = $envGetter('CHAPA_SECRET_KEY', 'CHASECK-WGUq6JVPIxSmjVSWTebh5UOOcshNscEd');
-    $chapaBaseUrl = rtrim($envGetter('CHAPA_BASE_URL', 'https://api.chapa.co/v1'), '/');
-
-    try {
-        $pdo->beginTransaction();
-        $stmt = $pdo->prepare('SELECT status, amount FROM reseller_deposits WHERE tx_ref = :tx_ref FOR UPDATE');
-        $stmt->execute(['tx_ref' => $txRef]);
-        $depositCheck = $stmt->fetch();
-
-        if (!$depositCheck) {
-            $pdo->rollBack();
-            echo json_encode(['success' => false, 'message' => 'Deposit record not found']);
-            exit;
-        }
-
-        $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'reseller_balance' LIMIT 1");
-        $stmt->execute();
-        $sRow = $stmt->fetch();
-        $resellerBalance = $sRow ? (float)$sRow['setting_value'] : 0.0;
-
-        if ($depositCheck['status'] === 'success') {
-            $pdo->rollBack();
-            echo json_encode([
-                'success'           => true,
-                'reseller_balance'  => $resellerBalance,
-                'message'           => 'Payment verified and credited.'
-            ]);
-            exit;
-        }
-
-        $url = "{$chapaBaseUrl}/transaction/verify/{$txRef}?_t=" . time();
-        $res = function_exists('curlRequest')
-            ? curlRequest('GET', $url, [
-                "Authorization: Bearer {$chapaSecretKey}",
-                "Cache-Control: no-cache"
-            ], null, 20)
-            : ['code' => 0, 'body' => ''];
-
-        $verifyData = json_decode($res['body'], true);
-        $chapaStatus = isset($verifyData['data']['status']) ? strtolower($verifyData['data']['status']) : '';
-        $isSuccess = $res['code'] === 200 && ($chapaStatus === 'success' || $chapaStatus === 'paid');
-
-        if ($isSuccess) {
-            $verifiedAmount = isset($verifyData['data']['amount']) ? (float)$verifyData['data']['amount'] : (float)$depositCheck['amount'];
-            $chapaRef = isset($verifyData['data']['reference']) ? $verifyData['data']['reference'] : '';
-            $responseJson = json_encode($verifyData);
-
-            $stmt = $pdo->prepare("UPDATE reseller_deposits SET status = 'success', chapa_tx_ref = :chapa_ref, chapa_response = :resp, completed_at = NOW() WHERE tx_ref = :tx_ref");
-            $stmt->execute(['chapa_ref' => $chapaRef, 'resp' => $responseJson, 'tx_ref' => $txRef]);
-
-            $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'reseller_balance' LIMIT 1");
-            $stmt->execute();
-            $sRow = $stmt->fetch();
-            $currentBalance = $sRow ? (float)$sRow['setting_value'] : 0.0;
-            $newBalance = $currentBalance + $verifiedAmount;
-
-            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('reseller_balance', :val) ON DUPLICATE KEY UPDATE setting_value = :val_up");
-            $stmt->execute(['val' => (string)$newBalance, 'val_up' => (string)$newBalance]);
-
-            $stmt = $pdo->prepare("SELECT setting_value FROM settings WHERE setting_key = 'total_deposit' LIMIT 1");
-            $stmt->execute();
-            $tdRow = $stmt->fetch();
-            $currentTotalDeposit = $tdRow ? (float)$tdRow['setting_value'] : 0.0;
-            $newTotalDeposit = $currentTotalDeposit + $verifiedAmount;
-
-            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('total_deposit', :val) ON DUPLICATE KEY UPDATE setting_value = :val_up");
-            $stmt->execute(['val' => (string)$newTotalDeposit, 'val_up' => (string)$newTotalDeposit]);
-
-            $pdo->commit();
-            echo json_encode([
-                'success'           => true,
-                'reseller_balance'  => $newBalance,
-                'message'           => 'Payment verified and balance updated!'
-            ]);
-        } else {
-            $isFailed = ($chapaStatus === 'failed' || strpos($chapaStatus, 'reject') !== false || strpos($chapaStatus, 'cancel') !== false);
-            if ($isFailed) {
-                $stmt = $pdo->prepare("UPDATE reseller_deposits SET status = 'failed' WHERE tx_ref = :tx_ref");
-                $stmt->execute(['tx_ref' => $txRef]);
-            }
-            $pdo->commit();
-
-            if ($isFailed) {
-                echo json_encode([
-                    'success' => false,
-                    'message' => 'failed',
-                    'error'   => 'Payment was declined or cancelled by user.'
-                ]);
-            } else {
-                echo json_encode([
-                    'success' => false,
-                    'message' => 'pending',
-                    'error'   => 'Payment verification pending. Please complete transaction on your phone.'
-                ]);
-            }
-        }
-    } catch (Exception $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        echo json_encode(['success' => false, 'message' => 'error', 'error' => 'Verification error: ' . $e->getMessage()]);
-    }
+    [$code, $payload] = processResellerChapaDeposit($pdo, $requestData);
+    http_response_code($code);
+    echo json_encode($payload);
     exit;
 }
 
