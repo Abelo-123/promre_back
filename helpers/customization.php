@@ -363,9 +363,12 @@ function primoraNormalizeLayoutBlock($item, $default, &$seenIds) {
             ? primoraCleanBlockText($item['text'], '', 1000, true)
             : $default['text'],
         'url' => primoraCleanUrl($item['url'] ?? ''),
-        'visible' => array_key_exists('visible', $item)
+        // Theme is always visible in both variants: it is how customers
+        // switch Auto Telegram / Light / Black, so a stored false from an
+        // old template must never hide it.
+        'visible' => $default['type'] === 'theme' ? true : (array_key_exists('visible', $item)
             ? primoraCleanBool($item['visible'], $default['visible'])
-            : $default['visible'],
+            : $default['visible']),
         'width' => primoraClampInt($item['width'] ?? null, $default['width'], 40, 100),
         'height' => primoraClampInt($item['height'] ?? null, $default['height'], 0, 400),
         'font' => primoraNormalizeFontPercent($item['font'] ?? null, $default['font'], 14, 36),
