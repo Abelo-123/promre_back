@@ -226,6 +226,11 @@ function resolvePrimoraMultipliers($storedRate, $storedMin) {
     ];
 }
 
+function normalizeBrandColor($value, $fallback) {
+    $value = strtolower(trim((string)$value));
+    return preg_match('/^#[0-9a-f]{6}$/', $value) ? $value : $fallback;
+}
+
 require_once __DIR__ . '/helpers/pricing.php';
 
 // Helper to dynamically fetch joadmin's rate multiplier (with local fast cache)

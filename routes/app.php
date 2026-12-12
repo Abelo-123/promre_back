@@ -39,7 +39,11 @@ if ($route === '/app/settings') {
             'userCanOrder' => true,
             'marqueeText' => 'Welcome to Primora SMM!',
             'topServicesIds' => '',
-            'botUsername' => 'Primora444_bot'
+            'botUsername' => 'Primora444_bot',
+            'brandPrimaryColor' => '#ffd700',
+            'brand_secondary_color' => '#00f5d4',
+            'brandSecondaryColor' => '#00f5d4',
+            'brand_primary_color' => '#ffd700'
         ];
         
         $rawAdminMargin = 90.0;
@@ -62,6 +66,8 @@ if ($route === '/app/settings') {
             if ($key === 'top_services_ids' && !empty($val)) $settings['topServicesIds'] = $val;
             if ($key === 'bot_username' && !empty($val)) $settings['botUsername'] = $val;
             if ($key === 'discount_percent') $settings['discountPercent'] = max(0.0, min(100.0, (float)$val));
+            if ($key === 'brand_primary_color') { $settings['brand_primary_color'] = normalizeBrandColor($val, '#ffd700'); $settings['brandPrimaryColor'] = $settings['brand_primary_color']; }
+            if ($key === 'brand_secondary_color') { $settings['brand_secondary_color'] = normalizeBrandColor($val, '#00f5d4'); $settings['brandSecondaryColor'] = $settings['brand_secondary_color']; }
         }
 
         // rate_multiplier is sell multiplier (420); client pricing expects margin %.
@@ -97,7 +103,11 @@ if ($route === '/app/settings') {
             'userCanOrder' => true,
             'marqueeText' => '',
             'topServicesIds' => '',
-            'botUsername' => 'Primora444_bot'
+            'botUsername' => 'Primora444_bot',
+            'brandPrimaryColor' => '#ffd700',
+            'brand_primary_color' => '#ffd700',
+            'brandSecondaryColor' => '#00f5d4',
+            'brand_secondary_color' => '#00f5d4'
         ]);
     }
     exit;

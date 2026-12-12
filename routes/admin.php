@@ -610,6 +610,8 @@ if ($route === '/admin/settings' && $method === 'GET') {
         if (!isset($settings['user_can_order'])) $settings['user_can_order'] = '1';
         if (!isset($settings['marquee_text'])) $settings['marquee_text'] = 'Welcome to Primora!';
         if (!isset($settings['top_services_ids'])) $settings['top_services_ids'] = '';
+        $settings['brand_primary_color'] = normalizeBrandColor($settings['brand_primary_color'] ?? '#ffd700', '#ffd700');
+        $settings['brand_secondary_color'] = normalizeBrandColor($settings['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
 
         echo json_encode($settings);
         exit;
@@ -624,6 +626,18 @@ if ($route === '/admin/settings' && $method === 'POST') {
     try {
         $key = $requestData['key'] ?? $requestData['setting_key'] ?? null;
         $val = $requestData['value'] ?? $requestData['setting_value'] ?? '';
+        if ($key === 'brand_primary_color' || $key === 'brand_secondary_color') {
+            $color = strtolower(trim((string)$val));
+            if (!preg_match('/^#[0-9a-f]{6}$/', $color)) {
+                http_response_code(422);
+                echo json_encode(['success' => false, 'error' => 'Brand color must be a hex color like #ffd700']);
+                exit;
+            }
+            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
+            $stmt->execute([$key, $color, $color]);
+            echo json_encode(['success' => true, $key => $color]);
+            exit;
+        }
         if ($key === 'min_rate_multiplier') {
             http_response_code(403);
             echo json_encode(['success' => false, 'error' => 'Minimum multiplier is controlled by the main admin']);
