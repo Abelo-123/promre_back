@@ -544,7 +544,8 @@ function primoraNormalizeCustomizationCore($input) {
 
     if (!empty($input['news']) && is_array($input['news'])) {
         $mode = is_scalar($input['news']['mode'] ?? null) ? (string)$input['news']['mode'] : 'scrolling';
-        if (!in_array($mode, ['scrolling', 'static', 'hidden'], true)) $mode = 'scrolling';
+        if ($mode === 'hidden') $mode = 'disabled'; // legacy alias
+        if (!in_array($mode, ['scrolling','static','fade','typewriter','pulse','card','minimal','disabled'], true)) $mode = 'scrolling';
         $out['news'] = [
             'mode' => $mode,
             'label' => primoraCleanLabel($input['news']['label'] ?? null, 'NEWS', 16),
