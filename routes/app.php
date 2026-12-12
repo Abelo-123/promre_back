@@ -43,7 +43,8 @@ if ($route === '/app/settings') {
             'brandPrimaryColor' => '#ffd700',
             'brand_secondary_color' => '#00f5d4',
             'brandSecondaryColor' => '#00f5d4',
-            'brand_primary_color' => '#ffd700'
+            'brand_primary_color' => '#ffd700',
+            'customization' => primoraCustomizationDefaults()
         ];
         
         $rawAdminMargin = 90.0;
@@ -68,6 +69,7 @@ if ($route === '/app/settings') {
             if ($key === 'discount_percent') $settings['discountPercent'] = max(0.0, min(100.0, (float)$val));
             if ($key === 'brand_primary_color') { $settings['brand_primary_color'] = normalizeBrandColor($val, '#ffd700'); $settings['brandPrimaryColor'] = $settings['brand_primary_color']; }
             if ($key === 'brand_secondary_color') { $settings['brand_secondary_color'] = normalizeBrandColor($val, '#00f5d4'); $settings['brandSecondaryColor'] = $settings['brand_secondary_color']; }
+            if ($key === 'app_customization') $settings['customization'] = normalizePrimoraCustomization($val);
         }
 
         // rate_multiplier is sell multiplier (420); client pricing expects margin %.
@@ -86,7 +88,7 @@ if ($route === '/app/settings') {
         try {
             $hStmt = $pdo->query("SELECT name, discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
             $activeHolidays = $hStmt->fetchAll();
-            if (!empty($activeHolidays)) {
+            if (!empty($activeHolidays) && ($settings['customization']['features']['holidayPromo'] ?? true)) {
                 $settings['holidayName'] = (string)$activeHolidays[0]['name'];
                 $settings['discountPercent'] = max(0.0, min(100.0, (float)($activeHolidays[0]['discount_percent'] ?? 0)));
             }
@@ -94,9 +96,13 @@ if ($route === '/app/settings') {
             // Ignore if notice or table uninitialized
         }
 
+        if (!empty($settings['customization']['news']['text'])) {
+            $settings['marqueeText'] = $settings['customization']['news']['text'];
+        }
         echo json_encode($settings);
     } catch (Exception $e) {
         echo json_encode([
+            'customization' => primoraCustomizationDefaults(),
             'rateMultiplier' => 400.0,
             'holidayName' => '',
             'maintenanceMode' => false,

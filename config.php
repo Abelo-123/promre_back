@@ -232,6 +232,7 @@ function normalizeBrandColor($value, $fallback) {
 }
 
 require_once __DIR__ . '/helpers/pricing.php';
+require_once __DIR__ . '/helpers/customization.php';
 
 // Helper to dynamically fetch joadmin's rate multiplier (with local fast cache)
 function getJoadminMultiplier() {

@@ -612,6 +612,8 @@ if ($route === '/admin/settings' && $method === 'GET') {
         if (!isset($settings['top_services_ids'])) $settings['top_services_ids'] = '';
         $settings['brand_primary_color'] = normalizeBrandColor($settings['brand_primary_color'] ?? '#ffd700', '#ffd700');
         $settings['brand_secondary_color'] = normalizeBrandColor($settings['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
+        $settings['customization'] = normalizePrimoraCustomization($settings['app_customization'] ?? null);
+        unset($settings['app_customization']);
 
         echo json_encode($settings);
         exit;
@@ -636,6 +638,17 @@ if ($route === '/admin/settings' && $method === 'POST') {
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
             $stmt->execute([$key, $color, $color]);
             echo json_encode(['success' => true, $key => $color]);
+            exit;
+        }
+        if ($key === 'app_customization') {
+            $customization = normalizePrimoraCustomization(is_array($val) ? $val : (string)$val);
+            $json = json_encode($customization);
+            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
+            $stmt->execute(['app_customization', $json, $json]);
+            if (!empty($customization['news']['text'])) {
+                $stmt->execute(['marquee_text', $customization['news']['text'], $customization['news']['text']]);
+            }
+            echo json_encode(['success' => true, 'customization' => $customization]);
             exit;
         }
         if ($key === 'min_rate_multiplier') {
