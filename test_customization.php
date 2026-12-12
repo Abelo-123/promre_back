@@ -16,7 +16,7 @@ $old = normalizePrimoraCustomization(json_encode([
     'news' => ['mode' => 'static', 'label' => 'HI', 'text' => 'Hello', 'speed' => 30],
     'features' => ['search' => false],
 ]));
-check('version 2', $old['version'] === 2);
+check('version 3', $old['version'] === 3);
 check('old social kept + colors added', $old['socials'][0]['label'] === 'TG'
     && $old['socials'][0]['visible'] === false
     && $old['socials'][0]['textColor'] === '' && $old['socials'][0]['bgColor'] === '');
@@ -36,7 +36,7 @@ check('more defaults', typesOf($old['layout']['pages']['more']) ===
 $more = [];
 foreach ($old['layout']['pages']['more'] as $b) $more[$b['type']] = $b;
 check('more hidden defaults', $more['withdraw']['visible'] === false
-    && $more['settings']['visible'] === false && $more['theme']['visible'] === false
+    && $more['settings']['visible'] === false && $more['theme']['visible'] === true
     && $more['language']['visible'] === false && $more['logout']['visible'] === false
     && $more['invite']['visible'] === true);
 check('topServices hidden default', $old['layout']['pages']['order'][7]['visible'] === false);
@@ -131,5 +131,30 @@ check('font missing defaults 100', $fontOf(null, null) === [100, 100]);
 check('round trip stable', normalizePrimoraCustomization(json_encode($v)) === $v);
 check('defaults round trip', normalizePrimoraCustomization(json_encode(primoraCustomizationDefaults()))
     === primoraCustomizationDefaults());
+
+// Dark/light appearance variants: legacy light theme stays light, dark
+// variant exists separately, explicit variants round-trip.
+$legacyLight = normalizePrimoraCustomization([
+    'layout' => ['pageStyles' => ['order' => ['bg' => '#fff7ed', 'text' => '#1c1917', 'padding' => 12, 'gap' => 10]]],
+]);
+check('appearance defaults system', $legacyLight['appearance']['mode'] === 'system');
+check('legacy light preserved', $legacyLight['appearance']['light']['layout']['pageStyles']['order']['bg'] === '#fff7ed');
+check('dark variant separate', isset($legacyLight['appearance']['dark']['layout']['pages']['order']));
+$both = normalizePrimoraCustomization([
+    'appearance' => [
+        'mode' => 'light',
+        'dark' => ['brandPrimaryColor' => '#ffd700', 'brandSecondaryColor' => '#00f5d4',
+            'profileButton' => ['visible' => false, 'label' => '+ ADD FUNDS', 'action' => 'deposit', 'icon' => 'plus'],
+            'features' => ['notifications' => false, 'search' => false]],
+        'light' => ['brandPrimaryColor' => '#b45309', 'brandSecondaryColor' => '#0f766e',
+            'socials' => [['id' => 'telegram', 'label' => 'Telegram', 'icon' => 'telegram', 'visible' => false]]],
+    ],
+]);
+check('appearance mode kept', $both['appearance']['mode'] === 'light');
+check('dark deletions kept', $both['appearance']['dark']['profileButton']['visible'] === false
+    && $both['appearance']['dark']['features']['notifications'] === false
+    && $both['appearance']['dark']['features']['search'] === false);
+check('light social deletion kept', $both['appearance']['light']['socials'][0]['visible'] === false);
+check('appearance round trip', normalizePrimoraCustomization(json_encode($both)) === $both);
 
 echo "All customization tests passed\n";
