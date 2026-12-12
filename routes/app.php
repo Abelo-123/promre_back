@@ -26,11 +26,20 @@ if ($route === '/app/log-init-data') {
 }
 
 // Route: /app/settings (GET)
+// Customization (layout + brand colors) is per reseller: the client may
+// ask for an allowlisted reseller via ?reseller_id= or x-reseller-id and
+// loads only that reseller's scoped settings; unknown ids fall back to
+// this server's reseller. All other settings stay global as before.
 if ($route === '/app/settings') {
+    $resellerId = primoraResolveRequestedResellerId(primoraRequestedResellerId($requestData ?? []));
+    $resellerName = primoraResellerNameFor($resellerId);
     try {
         $stmt = $pdo->query('SELECT setting_key, setting_value FROM settings');
         $rows = $stmt->fetchAll();
-        
+        $rawSettings = [];
+        foreach ($rows as $row) $rawSettings[$row['setting_key']] = $row['setting_value'];
+        $scoped = primoraScopedSettingsFromRows($rawSettings, $resellerId);
+
         $settings = [
             'rateMultiplier' => 1.0,
             'adminMargin' => 90.0,
@@ -44,7 +53,11 @@ if ($route === '/app/settings') {
             'brand_secondary_color' => '#00f5d4',
             'brandSecondaryColor' => '#00f5d4',
             'brand_primary_color' => '#ffd700',
-            'customization' => primoraCustomizationDefaults()
+            'customization' => primoraCustomizationDefaults(),
+            'reseller_id' => $resellerId,
+            'resellerId' => $resellerId,
+            'reseller_name' => $resellerName,
+            'resellerName' => $resellerName
         ];
         
         $rawAdminMargin = 90.0;
@@ -67,10 +80,26 @@ if ($route === '/app/settings') {
             if ($key === 'top_services_ids' && !empty($val)) $settings['topServicesIds'] = $val;
             if ($key === 'bot_username' && !empty($val)) $settings['botUsername'] = $val;
             if ($key === 'discount_percent') $settings['discountPercent'] = max(0.0, min(100.0, (float)$val));
-            if ($key === 'brand_primary_color') { $settings['brand_primary_color'] = normalizeBrandColor($val, '#ffd700'); $settings['brandPrimaryColor'] = $settings['brand_primary_color']; }
-            if ($key === 'brand_secondary_color') { $settings['brand_secondary_color'] = normalizeBrandColor($val, '#00f5d4'); $settings['brandSecondaryColor'] = $settings['brand_secondary_color']; }
-            if ($key === 'app_customization') $settings['customization'] = normalizePrimoraCustomization($val);
+            // brand colors + app_customization are scoped per reseller and
+            // applied below from $scoped, never from the raw global rows.
         }
+
+        if ($scoped['brand_primary_color'] !== null) {
+            $settings['brand_primary_color'] = normalizeBrandColor($scoped['brand_primary_color'], '#ffd700');
+            $settings['brandPrimaryColor'] = $settings['brand_primary_color'];
+        }
+        if ($scoped['brand_secondary_color'] !== null) {
+            $settings['brand_secondary_color'] = normalizeBrandColor($scoped['brand_secondary_color'], '#00f5d4');
+            $settings['brandSecondaryColor'] = $settings['brand_secondary_color'];
+        }
+        if ($scoped['app_customization'] !== null) {
+            $settings['customization'] = normalizePrimoraCustomization($scoped['app_customization']);
+        }
+        $settings['theme'] = primoraCustomizationSummary(
+            $settings['customization'],
+            $settings['brand_primary_color'],
+            $settings['brand_secondary_color']
+        );
 
         // rate_multiplier is sell multiplier (420); client pricing expects margin %.
         $mult = resolvePrimoraMultipliers($rawAdminMargin, $rawResellerMultiplier);
@@ -113,7 +142,12 @@ if ($route === '/app/settings') {
             'brandPrimaryColor' => '#ffd700',
             'brand_primary_color' => '#ffd700',
             'brandSecondaryColor' => '#00f5d4',
-            'brand_secondary_color' => '#00f5d4'
+            'brand_secondary_color' => '#00f5d4',
+            'reseller_id' => $resellerId,
+            'resellerId' => $resellerId,
+            'reseller_name' => $resellerName,
+            'resellerName' => $resellerName,
+            'theme' => primoraCustomizationSummary(primoraCustomizationDefaults(), '#ffd700', '#00f5d4')
         ]);
     }
     exit;

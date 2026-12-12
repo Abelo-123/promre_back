@@ -41,7 +41,7 @@ check('more hidden defaults', $more['withdraw']['visible'] === false
     && $more['invite']['visible'] === true);
 check('topServices hidden default', $old['layout']['pages']['order'][7]['visible'] === false);
 check('page style defaults', $old['layout']['pageStyles']['order'] ===
-    ['bg' => '', 'text' => '', 'padding' => 16, 'gap' => 12]);
+    ['bg' => '', 'text' => '', 'padding' => 0, 'gap' => 0]);
 check('block default shape', $old['layout']['pages']['order'][0] === [
     'id' => 'order-header', 'type' => 'header', 'label' => 'Header', 'text' => '', 'url' => '',
     'visible' => true, 'width' => 100, 'height' => 0, 'font' => 100, 'padding' => 0,

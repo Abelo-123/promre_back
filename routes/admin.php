@@ -389,16 +389,40 @@ function joadminLimit($requestData) {
     return max(1, min(200, $limit));
 }
 function joadminResellerSettings($pdo) {
-    $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('total_deposit','min_rate_multiplier','rate_multiplier','profit_percent','discount_percent')");
+    // Identity/theme are always this server's reseller (RESELLER_ID), never
+    // a query-supplied id, so px can tell reseller backends apart and a
+    // history row can never be labelled with another reseller's theme.
+    $identity = primoraResellerIdentity();
+    $resellerId = $identity['reseller_id'];
+    $keys = ['total_deposit', 'min_rate_multiplier', 'rate_multiplier', 'profit_percent', 'discount_percent'];
+    foreach (primoraResellerScopedSettingKeys() as $baseKey) {
+        $keys[] = $baseKey; // legacy fallback, primore only (helper enforces)
+        $keys[] = primoraScopedSettingKey($baseKey, $resellerId);
+    }
+    $placeholders = implode(',', array_fill(0, count($keys), '?'));
+    $stmt = $pdo->prepare("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ({$placeholders})");
+    $stmt->execute($keys);
     $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
     $mult = resolvePrimoraMultipliers($rows['rate_multiplier'] ?? null, $rows['min_rate_multiplier'] ?? null);
     $profit = isset($rows['profit_percent']) && is_numeric($rows['profit_percent']) ? (float)$rows['profit_percent'] : $mult['profit_percent'];
+    $scoped = primoraScopedSettingsFromRows($rows, $resellerId);
+    $brandPrimary = normalizeBrandColor($scoped['brand_primary_color'] ?? '#ffd700', '#ffd700');
+    $brandSecondary = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
+    $customization = normalizePrimoraCustomization($scoped['app_customization'] ?? null);
+    $summary = primoraCustomizationSummary($customization, $brandPrimary, $brandSecondary);
     return [
+        'reseller_id' => $resellerId,
+        'reseller_name' => $identity['reseller_name'],
         'total_deposit' => (float)($rows['total_deposit'] ?? 0),
         'profit_percent' => $profit,
         'discount_percent' => isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0,
         'base_cost_multiplier' => $mult['base_cost_multiplier'],
         'sell_multiplier' => $mult['sell_multiplier'],
+        'brand_primary_color' => $brandPrimary,
+        'brand_secondary_color' => $brandSecondary,
+        'customization_version' => $summary['customization_version'],
+        'customization_summary' => $summary,
+        'theme' => $summary,
     ];
 }
 function joadminShapeAdminWithdrawal($w) {
@@ -474,7 +498,6 @@ if ($method === 'GET' && (in_array($route, $joadminRoutes, true)
         $balance = (float)number_format(fetchPrimaryResellerBalance($pdo, false), 2, '.', '');
         $base = array_merge([
             'success' => true,
-            'reseller_id' => primoraEnvVar('RESELLER_ID', 'primore'),
             'reseller_balance' => $balance,
             'reseller_balance_primore' => $balance,
         ], $settings);
@@ -586,13 +609,24 @@ if ($route === '/admin/dashboard' && $method === 'GET') {
 }
 
 // ─── Settings ──────────────────────────────────────────────────────────
+// Customization settings are scoped to this server's reseller
+// (RESELLER_ID) regardless of any query/body reseller_id, so an admin can
+// never read or overwrite another reseller's theme from here.
 if ($route === '/admin/settings' && $method === 'GET') {
     try {
+        $identity = primoraResellerIdentity();
         $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings");
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        $settings = [];
+        $rawSettings = [];
         foreach ($rows as $r) {
-            $settings[$r['setting_key']] = $r['setting_value'];
+            $rawSettings[$r['setting_key']] = $r['setting_value'];
+        }
+        $scoped = primoraScopedSettingsFromRows($rawSettings, $identity['reseller_id']);
+        $settings = $rawSettings;
+        // Never expose raw scoped keys (own or another reseller's); the
+        // resolved values are returned under their plain names below.
+        foreach (array_keys($settings) as $existingKey) {
+            if (primoraIsRawScopedSettingKey($existingKey)) unset($settings[$existingKey]);
         }
         // Normalize corrupted/below-minimum multiplier (live: 1e-23) to main sell value.
         $mult = resolvePrimoraMultipliers($settings['rate_multiplier'] ?? null, $settings['min_rate_multiplier'] ?? null);
@@ -610,10 +644,18 @@ if ($route === '/admin/settings' && $method === 'GET') {
         if (!isset($settings['user_can_order'])) $settings['user_can_order'] = '1';
         if (!isset($settings['marquee_text'])) $settings['marquee_text'] = 'Welcome to Primora!';
         if (!isset($settings['top_services_ids'])) $settings['top_services_ids'] = '';
-        $settings['brand_primary_color'] = normalizeBrandColor($settings['brand_primary_color'] ?? '#ffd700', '#ffd700');
-        $settings['brand_secondary_color'] = normalizeBrandColor($settings['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
-        $settings['customization'] = normalizePrimoraCustomization($settings['app_customization'] ?? null);
+        $settings['brand_primary_color'] = normalizeBrandColor($scoped['brand_primary_color'] ?? '#ffd700', '#ffd700');
+        $settings['brand_secondary_color'] = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
+        $settings['customization'] = normalizePrimoraCustomization($scoped['app_customization'] ?? null);
         unset($settings['app_customization']);
+        $settings['reseller_id'] = $identity['reseller_id'];
+        $settings['reseller_name'] = $identity['reseller_name'];
+        $settings['theme'] = primoraCustomizationSummary(
+            $settings['customization'],
+            $settings['brand_primary_color'],
+            $settings['brand_secondary_color']
+        );
+        $settings['customization_summary'] = $settings['theme'];
 
         echo json_encode($settings);
         exit;
@@ -626,29 +668,45 @@ if ($route === '/admin/settings' && $method === 'GET') {
 
 if ($route === '/admin/settings' && $method === 'POST') {
     try {
+        // Scope is decided by the server (RESELLER_ID) only. A reseller_id
+        // in the query/body is ignored for writes, and raw scoped keys
+        // (app_customization:other, ...) are refused outright, so this
+        // admin can never overwrite another reseller or the legacy keys.
+        $identity = primoraResellerIdentity();
         $key = $requestData['key'] ?? $requestData['setting_key'] ?? null;
         $val = $requestData['value'] ?? $requestData['setting_value'] ?? '';
+        if (primoraIsRawScopedSettingKey($key)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Scoped customization keys are managed by the server reseller scope',
+                'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
+            exit;
+        }
         if ($key === 'brand_primary_color' || $key === 'brand_secondary_color') {
             $color = strtolower(trim((string)$val));
             if (!preg_match('/^#[0-9a-f]{6}$/', $color)) {
                 http_response_code(422);
-                echo json_encode(['success' => false, 'error' => 'Brand color must be a hex color like #ffd700']);
+                echo json_encode(['success' => false, 'error' => 'Brand color must be a hex color like #ffd700',
+                    'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
                 exit;
             }
+            $scopedKey = primoraScopedSettingKey($key, $identity['reseller_id']);
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
-            $stmt->execute([$key, $color, $color]);
-            echo json_encode(['success' => true, $key => $color]);
+            $stmt->execute([$scopedKey, $color, $color]);
+            echo json_encode(['success' => true, $key => $color,
+                'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
             exit;
         }
         if ($key === 'app_customization') {
             $customization = normalizePrimoraCustomization(is_array($val) ? $val : (string)$val);
             $json = json_encode($customization);
+            $scopedKey = primoraScopedSettingKey('app_customization', $identity['reseller_id']);
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
-            $stmt->execute(['app_customization', $json, $json]);
-            if (!empty($customization['news']['text'])) {
-                $stmt->execute(['marquee_text', $customization['news']['text'], $customization['news']['text']]);
-            }
-            echo json_encode(['success' => true, 'customization' => $customization]);
+            $stmt->execute([$scopedKey, $json, $json]);
+            // No marquee_text sync: that key is global, and the customer
+            // app already prefers customization.news.text over it, so
+            // syncing would leak one reseller's news to every other.
+            echo json_encode(['success' => true, 'customization' => $customization,
+                'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
             exit;
         }
         if ($key === 'min_rate_multiplier') {
@@ -672,7 +730,8 @@ if ($route === '/admin/settings' && $method === 'POST') {
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
             $stmt->execute(['profit_percent', (string)$profitPercent, (string)$profitPercent]);
             $stmt->execute(['rate_multiplier', (string)$sellMultiplier, (string)$sellMultiplier]);
-            echo json_encode(['success' => true, 'profit_percent' => $profitPercent, 'base_cost_multiplier' => $minMultiplier, 'sell_multiplier' => $sellMultiplier, 'rate_multiplier' => $sellMultiplier]);
+            echo json_encode(['success' => true, 'profit_percent' => $profitPercent, 'base_cost_multiplier' => $minMultiplier, 'sell_multiplier' => $sellMultiplier, 'rate_multiplier' => $sellMultiplier,
+                'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
             exit;
         }
         if ($key === 'rate_multiplier') {
@@ -692,7 +751,8 @@ if ($route === '/admin/settings' && $method === 'POST') {
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
             $stmt->execute([$key, (string)$val, (string)$val]);
         }
-        echo json_encode(['success' => true]);
+        echo json_encode(['success' => true,
+            'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
         exit;
     } catch (Exception $e) {
         http_response_code(500);
