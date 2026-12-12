@@ -271,4 +271,23 @@ check('news mode per variant', $newsVar['appearance']['dark']['news']['mode'] ==
     && $newsVar['appearance']['light']['news']['mode'] === 'card');
 check('news mode round trip', normalizePrimoraCustomization(json_encode($newsVar)) === $newsVar);
 
+
+// Theme block: forced visible in core + both variants even when stored
+// hidden (live dark variant had visible:false, hiding Light/Black choice),
+// and restored when omitted.
+$themeForced = normalizePrimoraCustomization([
+    'layout' => ['pages' => ['more' => [['id' => 'more-theme', 'type' => 'theme', 'visible' => false]]]],
+    'appearance' => ['mode' => 'system',
+        'dark' => ['layout' => ['pages' => ['more' => [['id' => 'more-theme', 'type' => 'theme', 'visible' => false]]]]],
+        'light' => ['layout' => ['pages' => ['more' => [['id' => 'more-theme', 'type' => 'theme', 'visible' => false]]]]]],
+]);
+$themeVisible = function ($blocks) {
+    foreach ($blocks as $b) if ($b['type'] === 'theme') return $b['visible'];
+    return null;
+};
+check('theme forced visible core', $themeVisible($themeForced['layout']['pages']['more']) === true);
+check('theme forced visible dark', $themeVisible($themeForced['appearance']['dark']['layout']['pages']['more']) === true);
+check('theme forced visible light', $themeVisible($themeForced['appearance']['light']['layout']['pages']['more']) === true);
+check('theme forced round trip', normalizePrimoraCustomization(json_encode($themeForced)) === $themeForced);
+
 echo "All customization tests passed\n";
