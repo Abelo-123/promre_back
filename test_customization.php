@@ -157,4 +157,31 @@ check('dark deletions kept', $both['appearance']['dark']['profileButton']['visib
 check('light social deletion kept', $both['appearance']['light']['socials'][0]['visible'] === false);
 check('appearance round trip', normalizePrimoraCustomization(json_encode($both)) === $both);
 
+// Header profile elements: defaults, order, custom icon validation.
+$hdr = normalizePrimoraCustomization([]);
+check('header defaults', $hdr['header']['order'] === ['avatar','identity','profileButton','notifications','search']
+    && $hdr['header']['avatar']['size'] === 48 && $hdr['header']['verified']['icon'] === 'check'
+    && $hdr['header']['balance']['currency'] === 'ETB' && $hdr['header']['customItems'] === []);
+$hdr2 = normalizePrimoraCustomization(['header' => [
+    'order' => ['search','custom:promo','avatar','bogus','identity','profileButton','notifications'],
+    'identityOrder' => ['balance','name'],
+    'avatar' => ['visible' => false, 'size' => 999, 'shape' => 'rounded', 'borderColor' => '#AABBCC'],
+    'verified' => ['icon' => 'crown', 'position' => 'avatarCorner', 'showWhen' => 'always', 'size' => 1],
+    'balance' => ['label' => 'Wallet', 'format' => 'compact', 'position' => 'right', 'font' => 99],
+    'customItems' => [
+        ['id' => 'promo', 'label' => 'Promo', 'icon' => 'gift', 'action' => 'url', 'url' => 'javascript:x', 'size' => 99, 'side' => 'left'],
+        ['id' => 'bad id', 'icon' => 'star'],
+    ],
+]]);
+check('header order/custom kept', $hdr2['header']['order'][0] === 'search'
+    && in_array('custom:promo', $hdr2['header']['order'], true)
+    && count($hdr2['header']['customItems']) === 1
+    && $hdr2['header']['customItems'][0]['action'] === 'none'
+    && $hdr2['header']['customItems'][0]['size'] === 40);
+check('header clamps', $hdr2['header']['avatar']['visible'] === false
+    && $hdr2['header']['avatar']['size'] === 80 && $hdr2['header']['avatar']['borderColor'] === '#aabbcc'
+    && $hdr2['header']['verified']['size'] === 10 && $hdr2['header']['balance']['font'] === 26
+    && $hdr2['header']['identityOrder'] === ['balance','name','verified']);
+check('header appearance round trip', normalizePrimoraCustomization(json_encode($hdr2)) === $hdr2);
+
 echo "All customization tests passed\n";
