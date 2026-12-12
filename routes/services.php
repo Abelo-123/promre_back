@@ -298,12 +298,22 @@ if ($route === '/services') {
         
         // 1. Get database configs & reseller rate multiplier
         $resellerMultiplier = 200.0;
+        $storedSell = 0.0;
+        $discountPercent = 0.0;
         try {
-            $stmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'min_rate_multiplier' LIMIT 1");
-            $row = $stmt->fetch();
-            if ($row && !empty($row['setting_value'])) $resellerMultiplier = (float)$row['setting_value'];
+            $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('min_rate_multiplier','rate_multiplier','discount_percent')");
+            foreach ($stmt->fetchAll() as $row) {
+                if ($row['setting_key'] === 'min_rate_multiplier' && !empty($row['setting_value'])) $resellerMultiplier = (float)$row['setting_value'];
+                if ($row['setting_key'] === 'rate_multiplier' && !empty($row['setting_value'])) $storedSell = (float)$row['setting_value'];
+                if ($row['setting_key'] === 'discount_percent') $discountPercent = max(0.0, min(100.0, (float)$row['setting_value']));
+            }
+            $hStmt = $pdo->query("SELECT discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
+            $activeHolidays = $hStmt->fetchAll();
+            if (!empty($activeHolidays)) $discountPercent = max(0.0, min(100.0, (float)$activeHolidays[0]['discount_percent']));
         } catch (Exception $e) {}
-
+        $mult = resolvePrimoraMultipliers($storedSell, $resellerMultiplier);
+        $resellerMultiplier = $mult['min_rate_multiplier'];
+        $profitPercent = $mult['profit_percent'];
         $rateMultiplier = $resellerMultiplier;
 
         // Custom pricing map
@@ -363,15 +373,17 @@ if ($route === '/services') {
             
             $numericRate = (float)$svc['rate'];
             $baseRate = $numericRate * $rateMultiplier;
-            
-            $finalRate = $baseRate;
+            $effectiveProfitPercent = $profitPercent;
             if ($custom) {
                 if ($custom['custom_rate'] !== null) {
-                    $finalRate = $custom['custom_rate'];
+                    $customFinal = max($baseRate, (float)$custom['custom_rate']);
+                    $effectiveProfitPercent = $baseRate > 0 ? (($customFinal / $baseRate) - 1) * 100 : 0;
                 } elseif ($custom['profit_margin'] > 0) {
-                    $finalRate = $baseRate * (1 + $custom['profit_margin'] / 100);
+                    $effectiveProfitPercent = (((1 + $profitPercent / 100) * (1 + $custom['profit_margin'] / 100)) - 1) * 100;
                 }
             }
+            // Customer ETB rate: base + profit percent, discount from profit only.
+            $finalRate = calculatePrimoraPrice($baseRate, $effectiveProfitPercent, $discountPercent)['customer_price'];
             
             $processed[] = [
                 'service'       => $svcId,
@@ -447,14 +459,19 @@ if ($route === '/services/top') {
             setCachedData('upstream_services', $rawServices);
         }
 
-        // Get multiplier
-        $resellerMultiplier = 200.0;
+        // Percent-first pricing settings
+        $resellerMultiplier = 200.0; $storedSell = 0.0; $discountPercent = 0.0;
         try {
-            $stmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'min_rate_multiplier' LIMIT 1");
-            $row = $stmt->fetch();
-            if ($row && !empty($row['setting_value'])) $resellerMultiplier = (float)$row['setting_value'];
+            $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('min_rate_multiplier','rate_multiplier','discount_percent')");
+            foreach ($stmt->fetchAll() as $row) {
+                if ($row['setting_key'] === 'min_rate_multiplier' && !empty($row['setting_value'])) $resellerMultiplier = (float)$row['setting_value'];
+                if ($row['setting_key'] === 'rate_multiplier' && !empty($row['setting_value'])) $storedSell = (float)$row['setting_value'];
+                if ($row['setting_key'] === 'discount_percent') $discountPercent = max(0.0, min(100.0, (float)$row['setting_value']));
+            }
         } catch (Exception $e) {}
-
+        $mult = resolvePrimoraMultipliers($storedSell, $resellerMultiplier);
+        $resellerMultiplier = $mult['min_rate_multiplier'];
+        $profitPercent = $mult['profit_percent'];
         $rateMultiplier = $resellerMultiplier;
 
         // Filter and transform
@@ -469,7 +486,7 @@ if ($route === '/services/top') {
                     'name'          => $svc['name'],
                     'type'          => $svc['type'],
                     'category'      => $svc['category'],
-                    'rate'          => number_format($numericRate * $rateMultiplier, 2, '.', ''),
+                    'rate'          => number_format(calculatePrimoraPrice($numericRate * $rateMultiplier, $profitPercent, $discountPercent)['customer_price'], 2, '.', ''),
                     'original_rate' => $numericRate,
                     'min'           => (int)$svc['min'],
                     'max'           => (int)$svc['max'],

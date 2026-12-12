@@ -61,21 +61,28 @@ if ($route === '/app/settings') {
             if ($key === 'marquee_text' && !empty($val)) $settings['marqueeText'] = $val;
             if ($key === 'top_services_ids' && !empty($val)) $settings['topServicesIds'] = $val;
             if ($key === 'bot_username' && !empty($val)) $settings['botUsername'] = $val;
+            if ($key === 'discount_percent') $settings['discountPercent'] = max(0.0, min(100.0, (float)$val));
         }
 
         // rate_multiplier is sell multiplier (420); client pricing expects margin %.
         $mult = resolvePrimoraMultipliers($rawAdminMargin, $rawResellerMultiplier);
         $settings['adminMargin'] = $mult['admin_margin_percent'];
+        $settings['profitPercent'] = $mult['profit_percent'];
+        $settings['profit_percent'] = $mult['profit_percent'];
+        $settings['profitLabel'] = 'Profit %';
+        $settings['discountLabel'] = 'Discount % (of profit only)';
         $settings['sellMultiplier'] = $mult['rate_multiplier'];
+        $settings['baseCostMultiplier'] = $mult['base_cost_multiplier'];
         $settings['resellerMultiplier'] = $mult['min_rate_multiplier'];
         $settings['rateMultiplier'] = $mult['min_rate_multiplier'];
         
         // Always check if there is an active holiday in the holidays table
         try {
-            $hStmt = $pdo->query("SELECT name FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
+            $hStmt = $pdo->query("SELECT name, discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
             $activeHolidays = $hStmt->fetchAll();
             if (!empty($activeHolidays)) {
                 $settings['holidayName'] = (string)$activeHolidays[0]['name'];
+                $settings['discountPercent'] = max(0.0, min(100.0, (float)($activeHolidays[0]['discount_percent'] ?? 0)));
             }
         } catch (Exception $hErr) {
             // Ignore if notice or table uninitialized

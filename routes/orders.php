@@ -161,9 +161,10 @@ if ($route === '/orders/place') {
         // 1. Get rates multiplier (reseller min_rate_multiplier, admin rate_multiplier from settings)
         $resellerMultiplier = 200.0;
         $rawAdminMargin = 90.0;
+        $discountPercent = 0.0;
 
         try {
-            $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('min_rate_multiplier', 'rate_multiplier')");
+            $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('min_rate_multiplier', 'rate_multiplier', 'discount_percent')");
             $sRows = $stmt->fetchAll();
             foreach ($sRows as $sr) {
                 if ($sr['setting_key'] === 'min_rate_multiplier' && !empty($sr['setting_value'])) {
@@ -172,18 +173,26 @@ if ($route === '/orders/place') {
                 if ($sr['setting_key'] === 'rate_multiplier' && !empty($sr['setting_value'])) {
                     $rawAdminMargin = (float)$sr['setting_value'];
                 }
+                if ($sr['setting_key'] === 'discount_percent') {
+                    $discountPercent = max(0.0, min(100.0, (float)$sr['setting_value']));
+                }
             }
         } catch (Exception $e) {}
 
-        // rate_multiplier is sell multiplier (420 vs min 220); derive margin %
-        // so final pricing equals sell multiplier, and corrupted 1e-23 is ignored.
+        // Percent-first pricing: profit_percent derived from sell/base
+        // (420/220 = 90.909%). Customer pays base*(1+profit%), reseller
+        // balance deducts base cost only. Active holiday discount overrides.
         $mult = resolvePrimoraMultipliers($rawAdminMargin, $resellerMultiplier);
         $resellerMultiplier = $mult['min_rate_multiplier'];
         $rateMultiplier = $resellerMultiplier;
-        $rawAdminMargin = $mult['admin_margin_percent'];
-
-        // Admin Margin factor B
-        $adminMargin = ($rawAdminMargin / 100) + 1;
+        $profitPercent = $mult['profit_percent'];
+        try {
+            $hStmt = $pdo->query("SELECT discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
+            $activeHolidays = $hStmt->fetchAll();
+            if (!empty($activeHolidays)) {
+                $discountPercent = max(0.0, min(100.0, (float)$activeHolidays[0]['discount_percent']));
+            }
+        } catch (Exception $e) {}
 
         // 2. Lock user auth row to prevent race conditions
         $stmt = $pdo->prepare('SELECT * FROM auth WHERE tg_id = :tg_id FOR UPDATE');
@@ -236,27 +245,31 @@ if ($route === '/orders/place') {
             exit;
         }
 
-        // Calculate Cost
+        // Calculate cost: base cost is deducted from reseller balance;
+        // customer price adds profit percent, discount capped at profit.
         $unitRateUsd = (float)$serviceData['rate'];
         $baseResellerRateEtb = $unitRateUsd * $resellerMultiplier;
-        
-        $customResellerRateEtb = $baseResellerRateEtb;
-        $finalRateEtb = $baseResellerRateEtb * $adminMargin;
+        $effectiveProfitPercent = $profitPercent;
+        $customFinalRateEtb = null;
         if ($custom) {
             if ($custom['custom_rate'] !== null) {
-                $finalRateEtb = (float)$custom['custom_rate'];
-                $customResellerRateEtb = $finalRateEtb / $adminMargin;
+                $customFinalRateEtb = max($baseResellerRateEtb, (float)$custom['custom_rate']);
+                $effectiveProfitPercent = $baseResellerRateEtb > 0 ? (($customFinalRateEtb / $baseResellerRateEtb) - 1) * 100 : 0;
             } elseif ((float)$custom['profit_margin'] > 0) {
-                $finalRateEtb = ($baseResellerRateEtb * $adminMargin) * (1 + (float)$custom['profit_margin'] / 100);
-                $customResellerRateEtb = $baseResellerRateEtb * (1 + (float)$custom['profit_margin'] / 100);
+                // Per-service extra profit percent, multiplicative as before.
+                $effectiveProfitPercent = (((1 + $profitPercent / 100) * (1 + (float)$custom['profit_margin'] / 100)) - 1) * 100;
             }
         }
-
         $unitFactor = $quantity / 1000;
-        $subtotalEtb = $finalRateEtb * $unitFactor;
+        $baseCostEtb = $baseResellerRateEtb * $unitFactor;
+        $pricing = calculatePrimoraPrice($baseCostEtb, $effectiveProfitPercent, $discountPercent);
+        $subtotalEtb = $pricing['gross_customer_price'];
+        $discountAmountEtb = $pricing['discount_amount'];
 
-        // Total Charge to User (saved in orders table charge column and history)
-        $totalCostEtb = max(0.01, (float)number_format($subtotalEtb, 4, '.', ''));
+        // Total charge to customer (discount only from profit, floor base cost).
+        // total_deposit is NOT increased here: customer payment was already
+        // counted once when the customer deposited, so no double credit.
+        $totalCostEtb = max(0.01, (float)number_format($pricing['customer_price'], 4, '.', ''));
 
         if ((float)$user['balance'] < $totalCostEtb) {
             $pdo->rollBack();
@@ -267,8 +280,9 @@ if ($route === '/orders/place') {
             exit;
         }
 
-        // Reseller cost (undiscounted balance, e.g. 1.5 ETB, deducted from canonical reseller balance)
-        $resellerCostEtb = max(0.01, (float)number_format($subtotalEtb, 4, '.', ''));
+        // Reseller cost: base/admin cost only (example cost 1, profit 100%,
+        // customer 2, reseller balance 10 -> 9, withdrawable payment 2).
+        $resellerCostEtb = max(0.01, (float)number_format($pricing['reseller_balance_deduction'], 4, '.', ''));
 
         // Canonical reseller balance key: reseller_balance_primore when RESELLER_ID=primore.
         $resellerBalance = fetchPrimaryResellerBalance($pdo, true);
@@ -529,12 +543,7 @@ if ($route === '/orders/status') {
                     // Process reseller_balance credit back
                     if ($resellerRefund > 0) {
                         try {
-                            $stmtCredit = $pdo->prepare("
-                                UPDATE settings 
-                                SET setting_value = CAST((CAST(setting_value AS DECIMAL(15,4)) + :ref) AS CHAR) 
-                                WHERE setting_key = 'reseller_balance'
-                            ");
-                            $stmtCredit->execute(['ref' => $resellerRefund]);
+                            adjustPrimaryResellerBalance($pdo, $resellerRefund, 'order_refund');
                         } catch (Exception $e) {
                             error_log("RESELLER REFUND CREDIT FAILED: " . $e->getMessage());
                         }
@@ -725,12 +734,7 @@ if ($route === '/orders/status') {
                     // Process reseller_balance credit back (since reseller_balance was already deducted at order placement)
                     if ($resellerRefund > 0) {
                         try {
-                            $stmtCredit = $pdo->prepare("
-                                UPDATE settings 
-                                SET setting_value = CAST((CAST(setting_value AS DECIMAL(15,4)) + :ref) AS CHAR) 
-                                WHERE setting_key = 'reseller_balance'
-                            ");
-                            $stmtCredit->execute(['ref' => $resellerRefund]);
+                            adjustPrimaryResellerBalance($pdo, $resellerRefund, 'order_refund');
                         } catch (Exception $e) {
                             error_log("RESELLER REFUND CREDIT FAILED: " . $e->getMessage());
                         }
@@ -835,12 +839,7 @@ if ($route === '/orders/sync-all') {
 
                     if ($resellerRefund > 0) {
                         try {
-                            $stmtCredit = $pdo->prepare("
-                                UPDATE settings 
-                                SET setting_value = CAST((CAST(setting_value AS DECIMAL(15,4)) + :ref) AS CHAR) 
-                                WHERE setting_key = 'reseller_balance'
-                            ");
-                            $stmtCredit->execute(['ref' => $resellerRefund]);
+                            adjustPrimaryResellerBalance($pdo, $resellerRefund, 'order_refund');
                         } catch (Exception $e) {
                             error_log("CRON RESELLER REFUND CREDIT FAILED: " . $e->getMessage());
                         }

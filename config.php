@@ -177,13 +177,16 @@ function getCleanJoadminUrl() {
 }
 
 
-// Primora multiplier semantics: min_rate_multiplier is the reseller base
-// (220), rate_multiplier is the sell multiplier (main admin: 420).
-// The legacy order/client pricing expects an admin margin percent, derived
-// as (sell / min - 1) * 100 (420/220 -> 90.909...%), NOT the sell value
-// itself. A corrupted stored value below the minimum (seen live: 1e-23)
-// must never reach the admin UI or pricing; fall back to the main admin
-// sell multiplier, then to the known main value 420.
+// Primora pricing semantics (percent-first):
+// - min_rate_multiplier is the hidden base-cost multiplier (220).
+// - profit_percent is what the reseller sets: customer price =
+//   base_cost * (1 + profit_percent / 100). Example: base cost 1 ETB and
+//   100% profit => customer pays 2 ETB, reseller balance deducts only the
+//   1 ETB base cost, and the 2 ETB customer payment is withdrawable through
+//   the customer-deposit flow (total_deposit, counted once at deposit).
+// - rate_multiplier is kept only for compatibility as the derived sell
+//   multiplier: base 220 at 90.909% profit => sell 420. A corrupted stored
+//   value below the minimum (seen live: 1e-23) must never reach pricing.
 function getMainSellMultiplier($minMultiplier) {
     $cacheFile = __DIR__ . '/cache/cache_main_sell_multiplier.json';
     if (file_exists($cacheFile)) {
@@ -211,13 +214,19 @@ function resolvePrimoraMultipliers($storedRate, $storedMin) {
     $min = is_numeric($storedMin) && (float)$storedMin > 0 ? (float)$storedMin : 220.0;
     $stored = is_numeric($storedRate) ? (float)$storedRate : 0.0;
     $sell = $stored >= $min ? $stored : getMainSellMultiplier($min);
+    $profitPercent = ($sell / $min - 1) * 100;
     return [
         'min_rate_multiplier' => $min,
+        'base_cost_multiplier' => $min,
         'rate_multiplier' => $sell,
+        'sell_multiplier' => $sell,
         'stored_rate_multiplier' => $stored,
-        'admin_margin_percent' => ($sell / $min - 1) * 100,
+        'profit_percent' => $profitPercent,
+        'admin_margin_percent' => $profitPercent,
     ];
 }
+
+require_once __DIR__ . '/helpers/pricing.php';
 
 // Helper to dynamically fetch joadmin's rate multiplier (with local fast cache)
 function getJoadminMultiplier() {

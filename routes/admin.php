@@ -423,7 +423,13 @@ if ($route === '/admin/settings' && $method === 'GET') {
         // Normalize corrupted/below-minimum multiplier (live: 1e-23) to main sell value.
         $mult = resolvePrimoraMultipliers($settings['rate_multiplier'] ?? null, $settings['min_rate_multiplier'] ?? null);
         $settings['rate_multiplier'] = (string)$mult['rate_multiplier'];
+        $settings['sell_multiplier'] = (string)$mult['sell_multiplier'];
         $settings['min_rate_multiplier'] = (string)$mult['min_rate_multiplier'];
+        $settings['base_cost_multiplier'] = (string)$mult['base_cost_multiplier'];
+        $settings['profit_percent'] = (string)$mult['profit_percent'];
+        $settings['admin_margin_percent'] = (string)$mult['admin_margin_percent'];
+        $settings['profit_label'] = 'Profit %';
+        $settings['discount_label'] = 'Discount % (of profit only)';
         if (!isset($settings['discount_percent'])) $settings['discount_percent'] = '0';
         if (!isset($settings['holiday_name'])) $settings['holiday_name'] = '';
         if (!isset($settings['maintenance_mode'])) $settings['maintenance_mode'] = '0';
@@ -449,6 +455,25 @@ if ($route === '/admin/settings' && $method === 'POST') {
             echo json_encode(['success' => false, 'error' => 'Minimum multiplier is controlled by the main admin']);
             exit;
         }
+        // Percent-first: reseller sets profit_percent (0..1000). Store it and
+        // derive legacy rate_multiplier = base 220 * (1 + percent/100).
+        if ($key === 'profit_percent' || $key === 'admin_margin_percent' || $key === 'profit_margin_percent') {
+            if (!is_numeric($val) || (float)$val < 0 || (float)$val > 1000) {
+                http_response_code(422);
+                echo json_encode(['success' => false, 'error' => 'Profit percent must be between 0 and 1000']);
+                exit;
+            }
+            $minStmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'min_rate_multiplier' LIMIT 1");
+            $minRow = $minStmt->fetch(PDO::FETCH_ASSOC);
+            $minMultiplier = $minRow && is_numeric($minRow['setting_value']) && (float)$minRow['setting_value'] > 0 ? (float)$minRow['setting_value'] : 220.0;
+            $profitPercent = (float)$val;
+            $sellMultiplier = primoraSellMultiplierFromProfitPercent($minMultiplier, $profitPercent);
+            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
+            $stmt->execute(['profit_percent', (string)$profitPercent, (string)$profitPercent]);
+            $stmt->execute(['rate_multiplier', (string)$sellMultiplier, (string)$sellMultiplier]);
+            echo json_encode(['success' => true, 'profit_percent' => $profitPercent, 'base_cost_multiplier' => $minMultiplier, 'sell_multiplier' => $sellMultiplier, 'rate_multiplier' => $sellMultiplier]);
+            exit;
+        }
         if ($key === 'rate_multiplier') {
             $minStmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'min_rate_multiplier' LIMIT 1");
             $minRow = $minStmt->fetch(PDO::FETCH_ASSOC);
@@ -458,6 +483,9 @@ if ($route === '/admin/settings' && $method === 'POST') {
                 echo json_encode(['success' => false, 'error' => 'Rate multiplier cannot be below the minimum ' . rtrim(rtrim(number_format($minMultiplier, 2, '.', ''), '0'), '.')]);
                 exit;
             }
+            $profitPercent = ((float)$val / $minMultiplier - 1) * 100;
+            $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
+            $stmt->execute(['profit_percent', (string)$profitPercent, (string)$profitPercent]);
         }
         if ($key) {
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
@@ -519,8 +547,13 @@ if ($route === '/admin/reseller/status' && $method === 'GET') {
             'primary_reseller_balance_key' => $primaryResellerKey,
             'total_deposit' => (float)($rows['total_deposit'] ?? 0),
             'min_rate_multiplier' => $mult['min_rate_multiplier'],
+            'base_cost_multiplier' => $mult['base_cost_multiplier'],
             'rate_multiplier' => $mult['rate_multiplier'],
-            'admin_margin_percent' => $mult['admin_margin_percent']
+            'sell_multiplier' => $mult['sell_multiplier'],
+            'profit_percent' => $mult['profit_percent'],
+            'admin_margin_percent' => $mult['admin_margin_percent'],
+            'profit_label' => 'Profit %',
+            'discount_label' => 'Discount % (of profit only)'
         ]);
 
         exit;
