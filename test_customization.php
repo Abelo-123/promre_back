@@ -254,4 +254,21 @@ check('shape/history per variant', $shapeHist['appearance']['dark']['shapes']['s
     && $shapeHist['appearance']['light']['historyTemplate'] === 'table');
 check('shape/history round trip', normalizePrimoraCustomization(json_encode($shapeHist)) === $shapeHist);
 
+// NEWS display types: all modes kept per variant, legacy hidden -> disabled,
+// invalid falls back to scrolling.
+foreach (['scrolling','static','fade','typewriter','pulse','card','minimal','disabled'] as $m) {
+    $n = normalizePrimoraCustomization(['news' => ['mode' => $m, 'label' => 'NEWS', 'text' => 'Hi', 'speed' => 18]]);
+    check("news mode $m kept", $n['news']['mode'] === $m);
+}
+check('news legacy hidden maps disabled',
+    normalizePrimoraCustomization(['news' => ['mode' => 'hidden']])['news']['mode'] === 'disabled');
+check('news invalid mode falls back scrolling',
+    normalizePrimoraCustomization(['news' => ['mode' => 'bogus']])['news']['mode'] === 'scrolling');
+$newsVar = normalizePrimoraCustomization(['appearance' => ['mode' => 'system',
+    'dark' => ['news' => ['mode' => 'typewriter']],
+    'light' => ['news' => ['mode' => 'card']]]]);
+check('news mode per variant', $newsVar['appearance']['dark']['news']['mode'] === 'typewriter'
+    && $newsVar['appearance']['light']['news']['mode'] === 'card');
+check('news mode round trip', normalizePrimoraCustomization(json_encode($newsVar)) === $newsVar);
+
 echo "All customization tests passed\n";
