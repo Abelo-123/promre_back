@@ -98,7 +98,7 @@ function primoraCustomizationLayoutDefaults() {
         }
         $pageStyles[$page] = ['bg' => '', 'text' => '', 'padding' => 0, 'gap' => 0];
     }
-    return ['pages' => $pages, 'pageStyles' => $pageStyles];
+    return ['pages' => $pages, 'pageStyles' => $pageStyles, 'orderCustomized' => false];
 }
 
 function primoraCustomizationCoreDefaults() {
@@ -132,6 +132,8 @@ function primoraCustomizationCoreDefaults() {
         'profileButton' => ['visible' => true, 'label' => '+ ADD FUNDS', 'action' => 'deposit', 'url' => '', 'icon' => 'plus'],
         'header' => primoraHeaderDefaults(),
         'invite' => ['enabled' => true, 'label' => 'Invite Friends', 'rewardText' => ''],
+        'shapes' => ['social' => 'circle', 'header' => 'circle', 'tab' => 'pill', 'button' => 'pill', 'card' => 'rounded'],
+        'historyTemplate' => 'table',
         'features' => [
             'verifyPhone' => true, 'search' => true, 'notifications' => true,
             'categories' => true, 'topServices' => true, 'historyFilters' => true,
@@ -433,6 +435,23 @@ function primoraNormalizeLayout($input) {
                 $list[] = $default;
             }
         }
+        if ($page === 'order' && empty($input['orderCustomized'])) {
+            // Template/default layouts always put socials before
+            // Category/Service. Only an explicit admin reorder, recorded
+            // as orderCustomized=true by the builder, may change that.
+            // Custom blocks keep their slots; functional blocks fill
+            // theirs in canonical order.
+            $canonical = [];
+            foreach ($functional as $b) {
+                foreach ($list as $block) {
+                    if ($block['type'] === $b[0]) { $canonical[] = $block; break; }
+                }
+            }
+            $i = 0;
+            foreach ($list as $idx => $block) {
+                if (isset($functionalByType[$block['type']])) $list[$idx] = $canonical[$i++];
+            }
+        }
         $pages[$page] = $list;
 
         $styleIn = (isset($stylesIn[$page]) && is_array($stylesIn[$page])) ? $stylesIn[$page] : [];
@@ -445,7 +464,8 @@ function primoraNormalizeLayout($input) {
         ];
     }
 
-    return ['pages' => $pages, 'pageStyles' => $pageStyles];
+    return ['pages' => $pages, 'pageStyles' => $pageStyles,
+        'orderCustomized' => !empty($input['orderCustomized'])];
 }
 
 function primoraNormalizeCustomizationCore($input) {
@@ -554,6 +574,16 @@ function primoraNormalizeCustomizationCore($input) {
     }
 
     $out['header'] = primoraNormalizeHeader($input['header'] ?? null);
+    $shapeKinds = ['circle','hexagon','square','rounded','pill','diamond','squircle','blob','arch'];
+    $shapesIn = (isset($input['shapes']) && is_array($input['shapes'])) ? $input['shapes'] : [];
+    foreach (['social','header','tab','button','card'] as $shapeKey) {
+        $shapeVal = is_scalar($shapesIn[$shapeKey] ?? null) ? (string)$shapesIn[$shapeKey] : '';
+        if (in_array($shapeVal, $shapeKinds, true)) $out['shapes'][$shapeKey] = $shapeVal;
+    }
+    $historyVal = is_scalar($input['historyTemplate'] ?? null) ? (string)$input['historyTemplate'] : '';
+    if (in_array($historyVal, ['table','classic','cards','compact','timeline','chips','grouped','grid','minimal','detailed'], true)) {
+        $out['historyTemplate'] = $historyVal;
+    }
 
     if (!empty($input['invite']) && is_array($input['invite'])) {
         $out['invite'] = [
