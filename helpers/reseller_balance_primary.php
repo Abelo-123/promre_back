@@ -142,6 +142,13 @@ if (!defined('PRIMORE_PRIMARY_RESELLER_BALANCE_HELPER')) {
 
             if ($startedTransaction) {
                 $pdo->commit();
+                // After commit only: Telegram must never hold the balance lock.
+                if (function_exists('primoraLowBalanceCheck')) {
+                    primoraLowBalanceCheck($pdo, $currentBalance, $newBalance, $reason);
+                }
+            } elseif (function_exists('primoraLowBalanceCheck')) {
+                // Nested in caller transaction: deferred until caller flushes.
+                primoraLowBalanceCheck($pdo, $currentBalance, $newBalance, $reason);
             }
 
             return $newBalance;
