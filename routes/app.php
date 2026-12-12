@@ -63,9 +63,12 @@ if ($route === '/app/settings') {
             if ($key === 'bot_username' && !empty($val)) $settings['botUsername'] = $val;
         }
 
-        $settings['adminMargin'] = $rawAdminMargin;
-        $settings['resellerMultiplier'] = $rawResellerMultiplier;
-        $settings['rateMultiplier'] = $rawResellerMultiplier;
+        // rate_multiplier is sell multiplier (420); client pricing expects margin %.
+        $mult = resolvePrimoraMultipliers($rawAdminMargin, $rawResellerMultiplier);
+        $settings['adminMargin'] = $mult['admin_margin_percent'];
+        $settings['sellMultiplier'] = $mult['rate_multiplier'];
+        $settings['resellerMultiplier'] = $mult['min_rate_multiplier'];
+        $settings['rateMultiplier'] = $mult['min_rate_multiplier'];
         
         // Always check if there is an active holiday in the holidays table
         try {

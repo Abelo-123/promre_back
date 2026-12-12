@@ -420,9 +420,10 @@ if ($route === '/admin/settings' && $method === 'GET') {
         foreach ($rows as $r) {
             $settings[$r['setting_key']] = $r['setting_value'];
         }
-        // Defaults if missing
-        if (!isset($settings['rate_multiplier'])) $settings['rate_multiplier'] = '220';
-        if (!isset($settings['min_rate_multiplier'])) $settings['min_rate_multiplier'] = '200';
+        // Normalize corrupted/below-minimum multiplier (live: 1e-23) to main sell value.
+        $mult = resolvePrimoraMultipliers($settings['rate_multiplier'] ?? null, $settings['min_rate_multiplier'] ?? null);
+        $settings['rate_multiplier'] = (string)$mult['rate_multiplier'];
+        $settings['min_rate_multiplier'] = (string)$mult['min_rate_multiplier'];
         if (!isset($settings['discount_percent'])) $settings['discount_percent'] = '0';
         if (!isset($settings['holiday_name'])) $settings['holiday_name'] = '';
         if (!isset($settings['maintenance_mode'])) $settings['maintenance_mode'] = '0';
@@ -510,14 +511,16 @@ if ($route === '/admin/reseller/status' && $method === 'GET') {
 
         $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
 
+        $mult = resolvePrimoraMultipliers($rows['rate_multiplier'] ?? null, $rows['min_rate_multiplier'] ?? null);
         echo json_encode([
             'success' => true,
             'reseller_balance' => $resellerBalance,
             'reseller_balance_primore' => $resellerBalance,
             'primary_reseller_balance_key' => $primaryResellerKey,
             'total_deposit' => (float)($rows['total_deposit'] ?? 0),
-            'min_rate_multiplier' => (float)($rows['min_rate_multiplier'] ?? 200),
-            'rate_multiplier' => (float)($rows['rate_multiplier'] ?? 220)
+            'min_rate_multiplier' => $mult['min_rate_multiplier'],
+            'rate_multiplier' => $mult['rate_multiplier'],
+            'admin_margin_percent' => $mult['admin_margin_percent']
         ]);
 
         exit;

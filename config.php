@@ -176,6 +176,49 @@ function getCleanJoadminUrl() {
     return rtrim($url, '/');
 }
 
+
+// Primora multiplier semantics: min_rate_multiplier is the reseller base
+// (220), rate_multiplier is the sell multiplier (main admin: 420).
+// The legacy order/client pricing expects an admin margin percent, derived
+// as (sell / min - 1) * 100 (420/220 -> 90.909...%), NOT the sell value
+// itself. A corrupted stored value below the minimum (seen live: 1e-23)
+// must never reach the admin UI or pricing; fall back to the main admin
+// sell multiplier, then to the known main value 420.
+function getMainSellMultiplier($minMultiplier) {
+    $cacheFile = __DIR__ . '/cache/cache_main_sell_multiplier.json';
+    if (file_exists($cacheFile)) {
+        $c = json_decode(@file_get_contents($cacheFile), true);
+        if ($c && isset($c['time'], $c['val']) && (time() - $c['time']) < 60 && (float)$c['val'] >= $minMultiplier) {
+            return (float)$c['val'];
+        }
+    }
+    try {
+        $res = curlRequest('GET', getCleanJoadminUrl() . '/api/admin/reseller/min-multiplier', [], null, 5);
+        if ($res['code'] === 200 && !empty($res['body'])) {
+            $data = json_decode($res['body'], true);
+            $val = isset($data['rate_multiplier']) ? (float)$data['rate_multiplier'] : 0.0;
+            if ($val >= $minMultiplier) {
+                @mkdir(dirname($cacheFile), 0755, true);
+                @file_put_contents($cacheFile, json_encode(['time' => time(), 'val' => $val]));
+                return $val;
+            }
+        }
+    } catch (Exception $e) {}
+    return max($minMultiplier, 420.0);
+}
+
+function resolvePrimoraMultipliers($storedRate, $storedMin) {
+    $min = is_numeric($storedMin) && (float)$storedMin > 0 ? (float)$storedMin : 220.0;
+    $stored = is_numeric($storedRate) ? (float)$storedRate : 0.0;
+    $sell = $stored >= $min ? $stored : getMainSellMultiplier($min);
+    return [
+        'min_rate_multiplier' => $min,
+        'rate_multiplier' => $sell,
+        'stored_rate_multiplier' => $stored,
+        'admin_margin_percent' => ($sell / $min - 1) * 100,
+    ];
+}
+
 // Helper to dynamically fetch joadmin's rate multiplier (with local fast cache)
 function getJoadminMultiplier() {
     static $cachedVal = null;

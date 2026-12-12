@@ -175,7 +175,12 @@ if ($route === '/orders/place') {
             }
         } catch (Exception $e) {}
 
+        // rate_multiplier is sell multiplier (420 vs min 220); derive margin %
+        // so final pricing equals sell multiplier, and corrupted 1e-23 is ignored.
+        $mult = resolvePrimoraMultipliers($rawAdminMargin, $resellerMultiplier);
+        $resellerMultiplier = $mult['min_rate_multiplier'];
         $rateMultiplier = $resellerMultiplier;
+        $rawAdminMargin = $mult['admin_margin_percent'];
 
         // Admin Margin factor B
         $adminMargin = ($rawAdminMargin / 100) + 1;
