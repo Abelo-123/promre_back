@@ -184,4 +184,74 @@ check('header clamps', $hdr2['header']['avatar']['visible'] === false
     && $hdr2['header']['identityOrder'] === ['balance','name','verified']);
 check('header appearance round trip', normalizePrimoraCustomization(json_encode($hdr2)) === $hdr2);
 
+
+// Disabled list persistence: every element type disabled stays disabled
+// after normalization (admin enables later from the Disabled list).
+$dis = normalizePrimoraCustomization([
+    'socials' => [['id' => 'instagram', 'label' => 'Instagram', 'icon' => 'instagram', 'visible' => false]],
+    'tabs' => [['id' => 'history', 'label' => 'History', 'icon' => 'clock', 'visible' => false]],
+    'profileButton' => ['visible' => false],
+    'features' => ['notifications' => false, 'search' => false, 'categories' => false],
+    'header' => ['avatar' => ['visible' => false], 'name' => ['visible' => false],
+        'verified' => ['visible' => false], 'balance' => ['visible' => false],
+        'customItems' => [['id' => 'promo', 'icon' => 'gift', 'visible' => false]]],
+    'layout' => ['pages' => [
+        'order' => [
+            ['id' => 'order-category', 'type' => 'category', 'visible' => false],
+            ['id' => 'order-service', 'type' => 'service', 'visible' => false],
+            ['id' => 'order-socials', 'type' => 'socials', 'visible' => false],
+        ],
+        'more' => [['id' => 'more-invite', 'type' => 'invite', 'visible' => false]],
+    ]],
+]);
+$disOrder = [];
+foreach ($dis['layout']['pages']['order'] as $b) $disOrder[$b['type']] = $b['visible'];
+check('disabled social/tab/profile kept', $dis['socials'][0]['visible'] === false
+    && $dis['tabs'][0]['visible'] === false && $dis['profileButton']['visible'] === false);
+check('disabled category/service/socials blocks kept', $disOrder['category'] === false
+    && $disOrder['service'] === false && $disOrder['socials'] === false);
+check('disabled header kept', $dis['header']['avatar']['visible'] === false
+    && $dis['header']['name']['visible'] === false && $dis['header']['verified']['visible'] === false
+    && $dis['header']['balance']['visible'] === false
+    && $dis['header']['customItems'][0]['visible'] === false);
+check('disabled round trip stable', normalizePrimoraCustomization(json_encode($dis)) === $dis);
+
+// Default/template Order layout: socials before Category/Service unless
+// admin explicitly reordered (orderCustomized=true).
+$templateOrder = ['header','category','service','orderForm','news','socials','topServices','verify'];
+$mkOrder = function ($types, $customized) {
+    $blocks = [];
+    foreach ($types as $t) $blocks[] = ['id' => 'order-' . $t, 'type' => $t];
+    return normalizePrimoraCustomization(['layout' => [
+        'orderCustomized' => $customized,
+        'pages' => ['order' => $blocks],
+    ]]);
+};
+$canonical = ['header','news','verify','socials','category','service','orderForm','topServices'];
+check('template order normalized social before category',
+    typesOf($mkOrder($templateOrder, false)['layout']['pages']['order']) === $canonical
+    && $mkOrder($templateOrder, false)['layout']['orderCustomized'] === false);
+check('explicit admin order kept',
+    typesOf($mkOrder($templateOrder, true)['layout']['pages']['order']) === $templateOrder
+    && $mkOrder($templateOrder, true)['layout']['orderCustomized'] === true);
+check('explicit order round trip',
+    normalizePrimoraCustomization(json_encode($mkOrder($templateOrder, true))) === $mkOrder($templateOrder, true));
+
+
+// Shape + History templates per variant, invalid values fall back.
+$shapeHist = normalizePrimoraCustomization([
+    'shapes' => ['social'=>'hexagon','header'=>'diamond','tab'=>'squircle','button'=>'blob','card'=>'arch'],
+    'historyTemplate' => 'timeline',
+    'appearance' => ['mode'=>'system',
+        'dark' => ['shapes'=>['social'=>'square'],'historyTemplate'=>'compact'],
+        'light' => ['shapes'=>['social'=>'bogus'],'historyTemplate'=>'bogus']],
+]);
+check('shapes/history kept', $shapeHist['shapes']['social'] === 'hexagon'
+    && $shapeHist['shapes']['card'] === 'arch' && $shapeHist['historyTemplate'] === 'timeline');
+check('shape/history per variant', $shapeHist['appearance']['dark']['shapes']['social'] === 'square'
+    && $shapeHist['appearance']['dark']['historyTemplate'] === 'compact'
+    && $shapeHist['appearance']['light']['shapes']['social'] === 'circle'
+    && $shapeHist['appearance']['light']['historyTemplate'] === 'table');
+check('shape/history round trip', normalizePrimoraCustomization(json_encode($shapeHist)) === $shapeHist);
+
 echo "All customization tests passed\n";
