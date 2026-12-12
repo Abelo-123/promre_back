@@ -1,0 +1,118 @@
+<?php
+// CLI synthetic tests only; .htaccess denies test_*.php on the web.
+require_once __DIR__ . '/helpers/customization.php';
+
+function check($name, $cond) {
+    if (!$cond) { fwrite(STDERR, "$name FAILED\n"); exit(1); }
+    echo "$name OK\n";
+}
+function typesOf($blocks) { return array_map(function ($b) { return $b['type']; }, $blocks); }
+
+// Old version 1 JSON normalizes to version 2 with the default layout and
+// keeps its existing values.
+$old = normalizePrimoraCustomization(json_encode([
+    'socials' => [['id' => 'telegram', 'label' => 'TG', 'icon' => 'telegram', 'visible' => false, 'target' => 'https://t.me/example']],
+    'tabs' => [['id' => 'more', 'label' => 'Menu', 'icon' => 'user', 'visible' => true]],
+    'news' => ['mode' => 'static', 'label' => 'HI', 'text' => 'Hello', 'speed' => 30],
+    'features' => ['search' => false],
+]));
+check('version 2', $old['version'] === 2);
+check('old social kept + colors added', $old['socials'][0]['label'] === 'TG'
+    && $old['socials'][0]['visible'] === false
+    && $old['socials'][0]['textColor'] === '' && $old['socials'][0]['bgColor'] === '');
+check('old tab kept + style defaults', $old['tabs'][0]['label'] === 'Menu'
+    && $old['tabs'][0]['font'] === 100 && $old['tabs'][0]['height'] === 56
+    && $old['tabs'][0]['activeColor'] === '');
+check('old news/features kept', $old['news']['text'] === 'Hello' && $old['features']['search'] === false);
+check('order defaults', typesOf($old['layout']['pages']['order']) ===
+    ['header', 'news', 'verify', 'socials', 'category', 'service', 'orderForm', 'topServices']);
+check('history defaults', typesOf($old['layout']['pages']['history']) ===
+    ['header', 'filters', 'search', 'orders']);
+check('deposit defaults', typesOf($old['layout']['pages']['deposit']) ===
+    ['header', 'balance', 'amount', 'methods', 'depositButton', 'depositStatus', 'depositHistory']);
+check('more defaults', typesOf($old['layout']['pages']['more']) ===
+    ['header', 'userId', 'invite', 'referralEarnings', 'promote', 'contact', 'terms',
+     'withdraw', 'settings', 'theme', 'language', 'logout']);
+$more = [];
+foreach ($old['layout']['pages']['more'] as $b) $more[$b['type']] = $b;
+check('more hidden defaults', $more['withdraw']['visible'] === false
+    && $more['settings']['visible'] === false && $more['theme']['visible'] === false
+    && $more['language']['visible'] === false && $more['logout']['visible'] === false
+    && $more['invite']['visible'] === true);
+check('topServices hidden default', $old['layout']['pages']['order'][7]['visible'] === false);
+check('page style defaults', $old['layout']['pageStyles']['order'] ===
+    ['bg' => '', 'text' => '', 'padding' => 16, 'gap' => 12]);
+check('block default shape', $old['layout']['pages']['order'][0] === [
+    'id' => 'order-header', 'type' => 'header', 'label' => 'Header', 'text' => '', 'url' => '',
+    'visible' => true, 'width' => 100, 'height' => 0, 'font' => 100, 'padding' => 0,
+    'margin' => 0, 'radius' => 0, 'align' => 'left',
+    'colors' => ['text' => '', 'bg' => '', 'border' => '', 'accent' => '', 'icon' => ''],
+]);
+
+// Validation: clamps, colors, urls, duplicate/wrong-page/unknown types,
+// unsafe and duplicate ids, custom repeats, page style clamps.
+$custom = [];
+for ($i = 0; $i < 50; $i++) $custom[] = ['id' => 'promo', 'type' => 'text', 'text' => 'Hi ' . $i];
+$v = normalizePrimoraCustomization([
+    'tabs' => [['id' => 'order', 'label' => 'Buy', 'icon' => 'grid', 'visible' => false,
+        'textColor' => '#AABBCC', 'bgColor' => 'red', 'activeColor' => '#12345',
+        'iconColor' => '#00ff00', 'font' => 999, 'height' => 1]],
+    'socials' => [['id' => 'top', 'label' => 'Top', 'icon' => 'top', 'visible' => true,
+        'target' => 'javascript:alert(1)', 'textColor' => '#111111', 'iconColor' => 'x', 'bgColor' => '#222222']],
+    'layout' => [
+        'pages' => [
+            'order' => array_merge([
+                ['id' => 'bad id!', 'type' => 'header', 'label' => str_repeat('L', 200),
+                    'width' => 1, 'height' => 9999, 'font' => 1, 'padding' => -5,
+                    'margin' => 99, 'radius' => 99, 'align' => 'middle',
+                    'url' => 'http://example.com', 'visible' => 'false',
+                    'colors' => ['text' => '#FF0000', 'bg' => 'blue', 'border' => '#1234567',
+                        'accent' => '', 'icon' => '#abcdef']],
+                ['id' => 'order-header', 'type' => 'header'],          // duplicate functional
+                ['id' => 'x1', 'type' => 'orders'],                      // wrong page
+                ['id' => 'x2', 'type' => 'nope'],                        // unknown
+                ['id' => 'cta', 'type' => 'button', 'text' => 'Go', 'url' => 'https://example.com/x'],
+                ['id' => 'cta', 'type' => 'banner', 'text' => ''],       // duplicate id, empty text
+            ], $custom),
+            'more' => [['id' => 'order-header', 'type' => 'header']],   // id collides across pages
+        ],
+        'pageStyles' => ['order' => ['bg' => '#101010', 'text' => 'nope', 'padding' => 999, 'gap' => -1]],
+    ],
+]);
+$order = $v['layout']['pages']['order'];
+check('tab validation', $v['tabs'][0]['visible'] === true
+    && $v['tabs'][0]['textColor'] === '#aabbcc' && $v['tabs'][0]['bgColor'] === ''
+    && $v['tabs'][0]['activeColor'] === '' && $v['tabs'][0]['iconColor'] === '#00ff00'
+    && $v['tabs'][0]['font'] === 160 && $v['tabs'][0]['height'] === 40);
+check('social validation', $v['socials'][0]['target'] === ''
+    && $v['socials'][0]['textColor'] === '#111111' && $v['socials'][0]['iconColor'] === ''
+    && $v['socials'][0]['bgColor'] === '#222222');
+check('40 blocks per page total', count($order) === 40);
+$orderTypes = typesOf($order);
+check('functional once, wrong-page/unknown dropped',
+    count(array_keys($orderTypes, 'header', true)) === 1
+    && !in_array('orders', $orderTypes, true) && !in_array('nope', $orderTypes, true)
+    && in_array('topServices', $orderTypes, true));
+$head = $order[0];
+check('block clamps/colors/url/align/visible', $head['id'] === 'order-header'
+    && strlen($head['label']) === 80 && $head['width'] === 40 && $head['height'] === 400
+    && $head['font'] === 70 && $head['padding'] === 0 && $head['margin'] === 40
+    && $head['radius'] === 40 && $head['align'] === 'left' && $head['url'] === ''
+    && $head['visible'] === false && $head['colors']['text'] === '#ff0000'
+    && $head['colors']['bg'] === '' && $head['colors']['border'] === ''
+    && $head['colors']['icon'] === '#abcdef');
+check('custom button kept', $order[1]['type'] === 'button' && $order[1]['url'] === 'https://example.com/x'
+    && $order[1]['align'] === 'center');
+check('duplicate custom id renamed, empty text kept', $order[2]['id'] === 'cta-2' && $order[2]['text'] === '');
+$ids = [];
+foreach ($v['layout']['pages'] as $blocks) foreach ($blocks as $b) $ids[] = $b['id'];
+check('ids globally unique', count($ids) === count(array_unique($ids)));
+check('page style validation', $v['layout']['pageStyles']['order'] ===
+    ['bg' => '#101010', 'text' => '', 'padding' => 40, 'gap' => 0]);
+
+// Round trip is stable.
+check('round trip stable', normalizePrimoraCustomization(json_encode($v)) === $v);
+check('defaults round trip', normalizePrimoraCustomization(json_encode(primoraCustomizationDefaults()))
+    === primoraCustomizationDefaults());
+
+echo "All customization tests passed\n";
