@@ -50,7 +50,7 @@ function primoraLayoutFunctionalBlocks() {
             // block starts hidden so it is not duplicated.
             ['withdraw', 'Withdraw', false],
             ['settings', 'Settings', false],
-            ['theme', 'Theme', false],
+            ['theme', 'Theme', true],
             ['language', 'Language', false],
             ['logout', 'Logout', false],
         ],
@@ -101,7 +101,7 @@ function primoraCustomizationLayoutDefaults() {
     return ['pages' => $pages, 'pageStyles' => $pageStyles];
 }
 
-function primoraCustomizationDefaults() {
+function primoraCustomizationCoreDefaults() {
     $socials = [];
     foreach ([
         ['top', 'Top'], ['youtube', 'YouTube'], ['tiktok', 'TikTok'],
@@ -125,7 +125,7 @@ function primoraCustomizationDefaults() {
         ];
     }
     return [
-        'version' => 2,
+        'version' => 3,
         'socials' => $socials,
         'tabs' => $tabs,
         'news' => ['mode' => 'scrolling', 'label' => 'NEWS', 'text' => '', 'speed' => 18],
@@ -326,13 +326,13 @@ function primoraNormalizeLayout($input) {
     return ['pages' => $pages, 'pageStyles' => $pageStyles];
 }
 
-function normalizePrimoraCustomization($input) {
+function primoraNormalizeCustomizationCore($input) {
     if (is_string($input)) {
         $decoded = json_decode($input, true);
         $input = is_array($decoded) ? $decoded : [];
     }
     if (!is_array($input)) $input = [];
-    $defaults = primoraCustomizationDefaults();
+    $defaults = primoraCustomizationCoreDefaults();
     $out = $defaults;
 
     // Socials: keep only known ids, preserve admin order, append missing.
@@ -449,8 +449,66 @@ function normalizePrimoraCustomization($input) {
 
     // Version 2 layout. Old (version 1) JSON has no layout and normalizes
     // to the default layout; existing fields above are kept untouched.
-    $out['version'] = 2;
+    $out['version'] = 3;
     $out['layout'] = primoraNormalizeLayout($input['layout'] ?? null);
 
     return $out;
+}
+
+// Version 3: separate dark/light appearance variants, per reseller.
+// Each variant is a full core customization plus its own brand colors, so
+// admin can pick a different template/layout for dark and light. The
+// top-level fields remain the admin default variant for old clients.
+function primoraAppearanceVariant($input, $fallbackCore, $fallbackPrimary, $fallbackSecondary) {
+    $core = is_array($input) && !empty($input)
+        ? primoraNormalizeCustomizationCore($input)
+        : $fallbackCore;
+    $primary = is_array($input) ? primoraCleanColor($input['brandPrimaryColor'] ?? ($input['brand_primary_color'] ?? '')) : '';
+    $secondary = is_array($input) ? primoraCleanColor($input['brandSecondaryColor'] ?? ($input['brand_secondary_color'] ?? '')) : '';
+    $core['brandPrimaryColor'] = $primary !== '' ? $primary : $fallbackPrimary;
+    $core['brandSecondaryColor'] = $secondary !== '' ? $secondary : $fallbackSecondary;
+    return $core;
+}
+
+function primoraIsLightHex($hex) {
+    if (!preg_match('/^#[0-9a-f]{6}$/', strtolower((string)$hex))) return false;
+    $r = hexdec(substr($hex, 1, 2)) / 255;
+    $g = hexdec(substr($hex, 3, 2)) / 255;
+    $b = hexdec(substr($hex, 5, 2)) / 255;
+    return (0.2126 * $r + 0.7152 * $g + 0.0722 * $b) > 0.55;
+}
+
+function normalizePrimoraCustomization($input) {
+    if (is_string($input)) {
+        $decoded = json_decode($input, true);
+        $input = is_array($decoded) ? $decoded : [];
+    }
+    if (!is_array($input)) $input = [];
+    $core = primoraNormalizeCustomizationCore($input);
+    $appearanceIn = (isset($input['appearance']) && is_array($input['appearance'])) ? $input['appearance'] : [];
+    $mode = is_scalar($appearanceIn['mode'] ?? null) ? strtolower(trim((string)$appearanceIn['mode'])) : 'system';
+    if (!in_array($mode, ['system', 'dark', 'light'], true)) $mode = 'system';
+
+    // Legacy single theme: it becomes the variant matching its page
+    // background (published Sandstone is light), the other variant starts
+    // from defaults. Nothing intentional is overwritten.
+    $pageBg = $core['layout']['pageStyles']['order']['bg'] ?? '';
+    $legacyIsLight = primoraIsLightHex($pageBg);
+    $defaults = primoraNormalizeCustomizationCore([]);
+    $darkFallback = $legacyIsLight ? $defaults : $core;
+    $lightFallback = $legacyIsLight ? $core : $defaults;
+    $dark = primoraAppearanceVariant($appearanceIn['dark'] ?? null, $darkFallback, '#ffd700', '#00f5d4');
+    $light = primoraAppearanceVariant($appearanceIn['light'] ?? null, $lightFallback, '#b45309', '#0f766e');
+    // If only one variant was saved, keep legacy core in its matching slot.
+    if (empty($appearanceIn['dark']) && !$legacyIsLight) $dark = primoraAppearanceVariant($core, $core, $dark['brandPrimaryColor'], $dark['brandSecondaryColor']);
+    if (empty($appearanceIn['light']) && $legacyIsLight) $light = primoraAppearanceVariant($core, $core, $light['brandPrimaryColor'], $light['brandSecondaryColor']);
+
+    $core['version'] = 3;
+    $core['appearance'] = ['mode' => $mode, 'dark' => $dark, 'light' => $light];
+    return $core;
+}
+
+
+function primoraCustomizationDefaults() {
+    return normalizePrimoraCustomization(primoraCustomizationCoreDefaults());
 }
