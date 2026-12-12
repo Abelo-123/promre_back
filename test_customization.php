@@ -83,7 +83,7 @@ $order = $v['layout']['pages']['order'];
 check('tab validation', $v['tabs'][0]['visible'] === true
     && $v['tabs'][0]['textColor'] === '#aabbcc' && $v['tabs'][0]['bgColor'] === ''
     && $v['tabs'][0]['activeColor'] === '' && $v['tabs'][0]['iconColor'] === '#00ff00'
-    && $v['tabs'][0]['font'] === 160 && $v['tabs'][0]['height'] === 40);
+    && $v['tabs'][0]['font'] === 180 && $v['tabs'][0]['height'] === 40);
 check('social validation', $v['socials'][0]['target'] === ''
     && $v['socials'][0]['textColor'] === '#111111' && $v['socials'][0]['iconColor'] === ''
     && $v['socials'][0]['bgColor'] === '#222222');
@@ -96,7 +96,7 @@ check('functional once, wrong-page/unknown dropped',
 $head = $order[0];
 check('block clamps/colors/url/align/visible', $head['id'] === 'order-header'
     && strlen($head['label']) === 80 && $head['width'] === 40 && $head['height'] === 400
-    && $head['font'] === 70 && $head['padding'] === 0 && $head['margin'] === 40
+    && $head['font'] === 50 && $head['padding'] === 0 && $head['margin'] === 40
     && $head['radius'] === 40 && $head['align'] === 'left' && $head['url'] === ''
     && $head['visible'] === false && $head['colors']['text'] === '#ff0000'
     && $head['colors']['bg'] === '' && $head['colors']['border'] === ''
@@ -109,6 +109,23 @@ foreach ($v['layout']['pages'] as $blocks) foreach ($blocks as $b) $ids[] = $b['
 check('ids globally unique', count($ids) === count(array_unique($ids)));
 check('page style validation', $v['layout']['pageStyles']['order'] ===
     ['bg' => '#101010', 'text' => '', 'padding' => 40, 'gap' => 0]);
+
+// Font units: canonical stored percent 50-180, default 100. Admin px
+// (blocks base 14, tabs base 12) converts; exact legacy 70 (corrupted
+// clamp floor from a px publish) migrates to 100; other percents keep.
+$fontOf = function ($blockFont, $tabFont) {
+    $c = normalizePrimoraCustomization([
+        'tabs' => [['id' => 'order', 'font' => $tabFont]],
+        'layout' => ['pages' => ['order' => [['id' => 'order-header', 'type' => 'header', 'font' => $blockFont]]]],
+    ]);
+    return [$c['layout']['pages']['order'][0]['font'], $c['tabs'][0]['font']];
+};
+check('font px defaults convert to 100', $fontOf(14, 12) === [100, 100]);
+check('font legacy 70 migrates to 100', $fontOf(70, 70) === [100, 100]);
+check('font px scales', $fontOf(21, 18) === [150, 150] && $fontOf(7, 6) === [50, 50]);
+check('font percent kept', $fontOf(80, 90) === [80, 90] && $fontOf(50, 180) === [50, 180]);
+check('font percent clamped 50-180', $fontOf(37, 21) === [50, 50] && $fontOf(999, 999) === [180, 180]);
+check('font missing defaults 100', $fontOf(null, null) === [100, 100]);
 
 // Round trip is stable.
 check('round trip stable', normalizePrimoraCustomization(json_encode($v)) === $v);

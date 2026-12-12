@@ -5,7 +5,7 @@
 // as-is. Brand colors, profit and discount stay in their own settings and
 // are never touched here. Defaults reproduce the pre-builder app: every
 // functional block present in its current order, neutral block styling
-// (width 100, height 0 = auto, font 100, no padding/margin/radius, empty
+// (width 100, height 0 = auto, font 100 = 100%, no padding/margin/radius, empty
 // colors = theme defaults), except blocks that would duplicate existing
 // UI (topServices, withdraw, settings, theme, language, logout) which
 // start hidden.
@@ -169,6 +169,21 @@ function primoraClampInt($value, $fallback, $min, $max) {
     return max($min, min($max, (int)round((float)$value)));
 }
 
+// Canonical stored font is a percent: 50-180, default 100. The admin
+// builder sends px (blocks base 14px, tabs base 12px), so small values
+// are px and convert to percent. Exact 70 is the corrupted legacy value
+// (px input clamped at the old 70 floor on publish) and migrates to 100;
+// any other percent value is kept, clamped to 50-180.
+function primoraNormalizeFontPercent($value, $fallback = 100, $pxBase = 14, $pxMax = 36) {
+    if (!is_int($value) && !is_float($value) && !(is_string($value) && is_numeric(trim($value)))) {
+        return $fallback;
+    }
+    $n = (float)$value;
+    if ($n == 70.0) return 100;
+    if ($n <= $pxMax) $n = round($n / $pxBase * 100);
+    return max(50, min(180, (int)round($n)));
+}
+
 function primoraCleanBool($value, $fallback) {
     if (is_bool($value)) return $value;
     if (is_int($value) || is_float($value)) return $value != 0;
@@ -229,7 +244,7 @@ function primoraNormalizeLayoutBlock($item, $default, &$seenIds) {
             : $default['visible'],
         'width' => primoraClampInt($item['width'] ?? null, $default['width'], 40, 100),
         'height' => primoraClampInt($item['height'] ?? null, $default['height'], 0, 400),
-        'font' => primoraClampInt($item['font'] ?? null, $default['font'], 70, 160),
+        'font' => primoraNormalizeFontPercent($item['font'] ?? null, $default['font'], 14, 36),
         'padding' => primoraClampInt($item['padding'] ?? null, $default['padding'], 0, 40),
         'margin' => primoraClampInt($item['margin'] ?? null, $default['margin'], 0, 40),
         'radius' => primoraClampInt($item['radius'] ?? null, $default['radius'], 0, 40),
@@ -375,7 +390,7 @@ function normalizePrimoraCustomization($input) {
                 'bgColor' => primoraCleanColor($item['bgColor'] ?? ''),
                 'activeColor' => primoraCleanColor($item['activeColor'] ?? ''),
                 'iconColor' => primoraCleanColor($item['iconColor'] ?? ''),
-                'font' => primoraClampInt($item['font'] ?? null, 100, 70, 160),
+                'font' => primoraNormalizeFontPercent($item['font'] ?? null, 100, 12, 20),
                 'height' => primoraClampInt($item['height'] ?? null, 56, 40, 96),
             ];
         }
