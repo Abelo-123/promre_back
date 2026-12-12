@@ -130,6 +130,7 @@ function primoraCustomizationCoreDefaults() {
         'tabs' => $tabs,
         'news' => ['mode' => 'scrolling', 'label' => 'NEWS', 'text' => '', 'speed' => 18],
         'profileButton' => ['visible' => true, 'label' => '+ ADD FUNDS', 'action' => 'deposit', 'url' => '', 'icon' => 'plus'],
+        'header' => primoraHeaderDefaults(),
         'invite' => ['enabled' => true, 'label' => 'Invite Friends', 'rewardText' => ''],
         'features' => [
             'verifyPhone' => true, 'search' => true, 'notifications' => true,
@@ -137,6 +138,127 @@ function primoraCustomizationCoreDefaults() {
             'deposit' => true, 'withdraw' => true, 'support' => true, 'holidayPromo' => true,
         ],
         'layout' => primoraCustomizationLayoutDefaults(),
+    ];
+}
+
+function primoraHeaderDefaults() {
+    return [
+        'order' => ['avatar', 'identity', 'profileButton', 'notifications', 'search'],
+        'identityOrder' => ['name', 'verified', 'balance'],
+        'identityVisible' => true,
+        'avatar' => ['visible' => true, 'size' => 48, 'shape' => 'circle', 'borderWidth' => 2, 'borderColor' => '', 'bgColor' => ''],
+        'name' => ['visible' => true, 'font' => 16, 'color' => ''],
+        'verified' => ['visible' => true, 'icon' => 'check', 'color' => '', 'bgColor' => '', 'size' => 16,
+            'position' => 'afterName', 'showWhen' => 'verified'],
+        'balance' => ['visible' => true, 'label' => '', 'format' => '2dec', 'currency' => 'ETB',
+            'position' => 'underName', 'font' => 13, 'color' => ''],
+        'notifications' => ['size' => 22, 'color' => '', 'bgColor' => ''],
+        'search' => ['size' => 22, 'color' => '', 'bgColor' => ''],
+        'profileButtonStyle' => ['font' => 11, 'color' => '', 'bgColor' => '', 'borderColor' => '', 'radius' => 20],
+        'customItems' => [],
+    ];
+}
+
+function primoraNormalizeHeader($input) {
+    $d = primoraHeaderDefaults();
+    if (!is_array($input)) return $d;
+    $pick = function ($v, $list, $fb) { return in_array($v, $list, true) ? $v : $fb; };
+    $icons = ['star','wallet','gift','plus','bell','search','check','shield','crown','heart','bolt','chat','phone','globe','home','user','card','clock','menu','grid','telegram','youtube','tiktok','facebook','instagram','twitter','settings','help','share','qr'];
+    $items = []; $seenItem = [];
+    foreach ((isset($input['customItems']) && is_array($input['customItems'])) ? $input['customItems'] : [] as $it) {
+        if (!is_array($it) || count($items) >= 8) continue;
+        $id = is_scalar($it['id'] ?? null) ? substr(trim((string)$it['id']), 0, 48) : '';
+        if (!preg_match('/^[A-Za-z0-9_-]+$/', $id) || isset($seenItem[$id])) continue;
+        $seenItem[$id] = true;
+        $items[] = [
+            'id' => $id,
+            'visible' => array_key_exists('visible', $it) ? primoraCleanBool($it['visible'], true) : true,
+            'label' => primoraCleanLabel($it['label'] ?? null, '', 24),
+            'icon' => $pick(is_scalar($it['icon'] ?? null) ? (string)$it['icon'] : '', $icons, 'star'),
+            'action' => $pick(is_scalar($it['action'] ?? null) ? (string)$it['action'] : '',
+                ['deposit','invite','url','order','history','more','notifications','search','none'], 'none'),
+            'url' => primoraCleanUrl($it['url'] ?? ''),
+            'color' => primoraCleanColor($it['color'] ?? ''),
+            'bgColor' => primoraCleanColor($it['bgColor'] ?? ''),
+            'size' => primoraClampInt($it['size'] ?? null, 22, 14, 40),
+            'side' => (($it['side'] ?? '') === 'left') ? 'left' : 'right',
+        ];
+        if ($items[count($items)-1]['action'] === 'url' && $items[count($items)-1]['url'] === '') {
+            $items[count($items)-1]['action'] = 'none';
+        }
+    }
+    $knownTop = array_merge(['avatar','identity','profileButton','notifications','search'],
+        array_map(function ($i) { return 'custom:' . $i['id']; }, $items));
+    $order = [];
+    foreach ((isset($input['order']) && is_array($input['order'])) ? $input['order'] : [] as $id) {
+        if (is_string($id) && in_array($id, $knownTop, true) && !in_array($id, $order, true)) $order[] = $id;
+    }
+    foreach ($knownTop as $id) if (!in_array($id, $order, true)) $order[] = $id;
+    $identityOrder = [];
+    foreach ((isset($input['identityOrder']) && is_array($input['identityOrder'])) ? $input['identityOrder'] : [] as $id) {
+        if (in_array($id, ['name','verified','balance'], true) && !in_array($id, $identityOrder, true)) $identityOrder[] = $id;
+    }
+    foreach (['name','verified','balance'] as $id) if (!in_array($id, $identityOrder, true)) $identityOrder[] = $id;
+    $a = is_array($input['avatar'] ?? null) ? $input['avatar'] : [];
+    $n = is_array($input['name'] ?? null) ? $input['name'] : [];
+    $v = is_array($input['verified'] ?? null) ? $input['verified'] : [];
+    $b = is_array($input['balance'] ?? null) ? $input['balance'] : [];
+    $act = function ($x, $fb) {
+        $x = is_array($x) ? $x : [];
+        return ['size' => primoraClampInt($x['size'] ?? null, $fb['size'], 14, 40),
+            'color' => primoraCleanColor($x['color'] ?? ''), 'bgColor' => primoraCleanColor($x['bgColor'] ?? '')];
+    };
+    $ps = is_array($input['profileButtonStyle'] ?? null) ? $input['profileButtonStyle'] : [];
+    return [
+        'order' => $order,
+        'identityOrder' => $identityOrder,
+        'identityVisible' => array_key_exists('identityVisible', $input)
+            ? primoraCleanBool($input['identityVisible'], true) : true,
+        'avatar' => [
+            'visible' => array_key_exists('visible', $a) ? primoraCleanBool($a['visible'], true) : true,
+            'size' => primoraClampInt($a['size'] ?? null, 48, 28, 80),
+            'shape' => $pick(is_scalar($a['shape'] ?? null) ? (string)$a['shape'] : '', ['circle','rounded','square'], 'circle'),
+            'borderWidth' => primoraClampInt($a['borderWidth'] ?? null, 2, 0, 6),
+            'borderColor' => primoraCleanColor($a['borderColor'] ?? ''),
+            'bgColor' => primoraCleanColor($a['bgColor'] ?? ''),
+        ],
+        'name' => [
+            'visible' => array_key_exists('visible', $n) ? primoraCleanBool($n['visible'], true) : true,
+            'font' => primoraClampInt($n['font'] ?? null, 16, 10, 28),
+            'color' => primoraCleanColor($n['color'] ?? ''),
+        ],
+        'verified' => [
+            'visible' => array_key_exists('visible', $v) ? primoraCleanBool($v['visible'], true) : true,
+            'icon' => $pick(is_scalar($v['icon'] ?? null) ? (string)$v['icon'] : '',
+                ['check','star','shield','crown','heart','bolt'], 'check'),
+            'color' => primoraCleanColor($v['color'] ?? ''),
+            'bgColor' => primoraCleanColor($v['bgColor'] ?? ''),
+            'size' => primoraClampInt($v['size'] ?? null, 16, 10, 36),
+            'position' => $pick(is_scalar($v['position'] ?? null) ? (string)$v['position'] : '',
+                ['afterName','beforeName','avatarCorner','ownRow'], 'afterName'),
+            'showWhen' => $pick(is_scalar($v['showWhen'] ?? null) ? (string)$v['showWhen'] : '',
+                ['verified','always'], 'verified'),
+        ],
+        'balance' => [
+            'visible' => array_key_exists('visible', $b) ? primoraCleanBool($b['visible'], true) : true,
+            'label' => primoraCleanLabel($b['label'] ?? null, '', 24),
+            'format' => $pick(is_scalar($b['format'] ?? null) ? (string)$b['format'] : '', ['2dec','0dec','compact'], '2dec'),
+            'currency' => primoraCleanLabel($b['currency'] ?? null, 'ETB', 8),
+            'position' => $pick(is_scalar($b['position'] ?? null) ? (string)$b['position'] : '',
+                ['underName','right','belowHeader'], 'underName'),
+            'font' => primoraClampInt($b['font'] ?? null, 13, 9, 26),
+            'color' => primoraCleanColor($b['color'] ?? ''),
+        ],
+        'notifications' => $act($input['notifications'] ?? null, $d['notifications']),
+        'search' => $act($input['search'] ?? null, $d['search']),
+        'profileButtonStyle' => [
+            'font' => primoraClampInt($ps['font'] ?? null, 11, 9, 22),
+            'color' => primoraCleanColor($ps['color'] ?? ''),
+            'bgColor' => primoraCleanColor($ps['bgColor'] ?? ''),
+            'borderColor' => primoraCleanColor($ps['borderColor'] ?? ''),
+            'radius' => primoraClampInt($ps['radius'] ?? null, 20, 0, 32),
+        ],
+        'customItems' => $items,
     ];
 }
 
@@ -430,6 +552,8 @@ function primoraNormalizeCustomizationCore($input) {
             $out['profileButton']['action'] = 'deposit';
         }
     }
+
+    $out['header'] = primoraNormalizeHeader($input['header'] ?? null);
 
     if (!empty($input['invite']) && is_array($input['invite'])) {
         $out['invite'] = [
