@@ -183,6 +183,9 @@ function processResellerChapaDeposit($pdo, $requestData) {
         }
         auditPrimaryResellerBalanceChange($pdo, $currentBalance, $newBalance, 'chapa_reseller_deposit:' . $txRef);
         $pdo->commit();
+        if (function_exists('primoraLowBalanceCheck')) {
+            primoraLowBalanceCheck($pdo, $currentBalance, $newBalance, 'chapa_topup');
+        }
 
         require_once __DIR__ . '/../helpers/paxyoo_notify.php';
         notifyPaxyooAdminBalanceChange($pdo);
@@ -669,6 +672,8 @@ if ($route === '/admin/settings' && $method === 'GET') {
             // Scoped holiday keys are resolved below under plain names.
             if (preg_match('/^(holiday_|discount_source)/', $existingKey)
                 && strpos($existingKey, ':') !== false) unset($settings[$existingKey]);
+            if (strpos($existingKey, 'low_balance_alert_') === 0
+                && strpos($existingKey, ':') !== false) unset($settings[$existingKey]);
         }
         unset($settings['discount_source']);
         try {
@@ -709,6 +714,11 @@ if ($route === '/admin/settings' && $method === 'GET') {
             $settings['brand_secondary_color']
         );
         $settings['customization_summary'] = $settings['theme'];
+        $lowBalance = primoraLowBalanceConfig($pdo);
+        $settings['low_balance_alert_enabled'] = $lowBalance['enabled'] ? '1' : '0';
+        $settings['low_balance_alert_threshold'] = (string)$lowBalance['threshold'];
+        $settings['low_balance_alert_telegram_id'] = $lowBalance['telegram_id'];
+        $settings['low_balance_alert_bot_configured'] = $lowBalance['bot_configured'];
 
         echo json_encode($settings);
         exit;
@@ -759,6 +769,32 @@ if ($route === '/admin/settings' && $method === 'POST') {
             // app already prefers customization.news.text over it, so
             // syncing would leak one reseller's news to every other.
             echo json_encode(['success' => true, 'customization' => $customization,
+                'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
+            exit;
+        }
+        if (in_array($key, primoraLowBalanceKeys(), true)) {
+            if ($key === 'low_balance_alert_threshold') {
+                if (!is_numeric($val) || (float)$val < 0 || (float)$val > 1000000) {
+                    http_response_code(422);
+                    echo json_encode(['success' => false, 'error' => 'Alert minimum must be between 0 and 1000000 ETB']);
+                    exit;
+                }
+                $val = (string)(float)$val;
+            } elseif ($key === 'low_balance_alert_enabled') {
+                $val = in_array(strtolower(trim((string)$val)), ['1', 'true', 'yes', 'on'], true) ? '1' : '0';
+            } else {
+                $val = trim((string)$val);
+                if ($val !== '' && !preg_match('/^-?\d{5,20}$/', $val)) {
+                    http_response_code(422);
+                    echo json_encode(['success' => false, 'error' => 'Telegram ID must be numbers only, for example 779060335']);
+                    exit;
+                }
+            }
+            primoraLowBalanceWriteSetting($pdo, $key, $val);
+            // If balance is already below the minimum, alert now (deduped).
+            $balanceNow = fetchPrimaryResellerBalance($pdo, false);
+            primoraLowBalanceCheck($pdo, $balanceNow, $balanceNow, 'alert_settings_saved');
+            echo json_encode(['success' => true, $key => $val,
                 'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
             exit;
         }
@@ -817,6 +853,21 @@ if ($route === '/admin/settings' && $method === 'POST') {
         echo json_encode(['error' => 'Failed to update setting']);
         exit;
     }
+}
+
+// ─── Low balance alert test (admin-auth: below verifyAdminAuth) ──────
+if ($route === '/admin/reseller/low-balance-alert/test' && $method === 'POST') {
+    $config = primoraLowBalanceConfig($pdo);
+    $balanceNow = fetchPrimaryResellerBalance($pdo, false);
+    $result = primoraLowBalanceSend($pdo, $balanceNow, $config['threshold'], true);
+    if (empty($result['ok'])) {
+        http_response_code(($result['error_code'] ?? '') === 'bot_token_missing' ? 503 : 422);
+        echo json_encode(['success' => false, 'error' => $result['error'] ?? 'Telegram send failed',
+            'error_code' => $result['error_code'] ?? 'telegram_error']);
+        exit;
+    }
+    echo json_encode(['success' => true, 'message' => 'Test alert sent to your Telegram']);
+    exit;
 }
 
 // ─── Change Password ──────────────────────────────────────────────────

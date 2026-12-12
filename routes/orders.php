@@ -394,6 +394,11 @@ if ($route === '/orders/place') {
 
         $pdo->commit();
 
+        // Low reseller-balance Telegram alert (after commit, deduped).
+        if (function_exists('primoraLowBalanceCheck')) {
+            primoraLowBalanceCheck($pdo, $resellerBalance, $newResellerBalance, 'order_placement');
+        }
+
         // 9. Webhook Notification
         try {
             $displayName = !empty($user['username']) ? $user['username'] : (!empty($user['first_name']) ? $user['first_name'] : 'User');
