@@ -96,7 +96,7 @@ function primoraCustomizationLayoutDefaults() {
         foreach ($blocks as $b) {
             $pages[$page][] = primoraLayoutDefaultBlock($page . '-' . $b[0], $b[0], $b[1], $b[2]);
         }
-        $pageStyles[$page] = ['bg' => '', 'text' => '', 'padding' => 16, 'gap' => 12];
+        $pageStyles[$page] = ['bg' => '', 'text' => '', 'padding' => 0, 'gap' => 0];
     }
     return ['pages' => $pages, 'pageStyles' => $pageStyles];
 }
