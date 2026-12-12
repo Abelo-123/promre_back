@@ -1387,8 +1387,11 @@ if ($route === '/admin/withdrawals' && $method === 'GET') {
         ");
         $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['amount'] = (float)$r['amount'];
+            $r['id'] = (int)$r['id']; $r['amount'] = (float)$r['amount'];
+            $r['method'] = $r['bank_name'] ?? null;
+            $r['account_name'] = $r['full_name'] ?? null;
+            $r['customer_name'] = trim(($r['first_name'] ?? '').' '.($r['last_name'] ?? '')) ?: ($r['full_name'] ?? null);
+            $r['date'] = $r['created_at'] ?? null;
         }
         echo json_encode(['success' => true, 'withdrawals' => $rows]);
         exit;
@@ -1399,16 +1402,35 @@ if ($route === '/admin/withdrawals' && $method === 'GET') {
     }
 }
 
-if ($route === '/admin/withdrawals/approve' && $method === 'POST') {
+if (($route === '/admin/withdrawals/approve' || $route === '/admin/withdrawals/decline') && $method === 'POST') {
+    // Manual payout: admin sends Telebirr/CBE Birr/M-Pesa outside the panel,
+    // then marks done here. Pending-only guard prevents double processing;
+    // decline refunds referral balance exactly once in the same transaction.
     try {
         $wId = (int)($requestData['id'] ?? 0);
-        $stmt = $pdo->prepare("UPDATE withdrawals SET status = 'done' WHERE id = ?");
-        $stmt->execute([$wId]);
-        echo json_encode(['success' => true]);
+        if (!$wId) { http_response_code(422); echo json_encode(['success'=>false,'error'=>'Missing withdrawal ID']); exit; }
+        $decline = ($route === '/admin/withdrawals/decline');
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare('SELECT * FROM withdrawals WHERE id = ? FOR UPDATE');
+        $stmt->execute([$wId]); $w = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$w) { $pdo->rollBack(); http_response_code(404); echo json_encode(['success'=>false,'error'=>'Withdrawal not found']); exit; }
+        if ($w['status'] !== 'pending') { $pdo->rollBack(); echo json_encode(['success'=>true,'message'=>'Already processed','status'=>$w['status']]); exit; }
+        $newStatus = $decline ? 'declined' : 'done';
+        $stmt = $pdo->prepare('UPDATE withdrawals SET status = ? WHERE id = ? AND status = \'pending\'');
+        $stmt->execute([$newStatus, $wId]);
+        if ($stmt->rowCount() !== 1) { $pdo->rollBack(); echo json_encode(['success'=>true,'message'=>'Already processed']); exit; }
+        if ($decline) {
+            $stmt = $pdo->prepare('UPDATE auth SET referral_balance = referral_balance + ? WHERE tg_id = ?');
+            $stmt->execute([(float)$w['amount'], $w['user_id']]);
+        }
+        $pdo->commit();
+        echo json_encode(['success' => true, 'status' => $newStatus, 'id' => $wId]);
         exit;
     } catch (Exception $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('[admin-withdrawals] '.$e->getMessage());
         http_response_code(500);
-        echo json_encode(['error' => 'Failed to approve withdrawal']);
+        echo json_encode(['error' => 'Failed to process withdrawal']);
         exit;
     }
 }

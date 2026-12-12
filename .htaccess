@@ -4,3 +4,8 @@ RewriteCond %{REQUEST_FILENAME} !-f
 RewriteCond %{REQUEST_FILENAME} !-d
 # Map route relative to api directory
 RewriteRule ^(.*)$ index.php?route=/$1 [QSA,L]
+
+# Utility/debug/test scripts must never be web-accessible in production.
+<FilesMatch "^(debug_.*|test_.*|check_.*|fix_.*|migration_.*|update_.*|seed_.*|scratch_.*|inspect-.*|verify_.*|sync_now|average_times_scraper|godofpanel_scraper)\.php$">
+    Require all denied
+</FilesMatch>

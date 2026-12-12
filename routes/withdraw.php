@@ -7,12 +7,48 @@ require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../auth.php';
 
 function getWithdrawAuthUserId($requestData) {
+    // Money movement must use validated Telegram initData only. Never trust a
+    // caller-supplied user_id: that would let anyone drain another balance.
     $initData = isset($requestData['initData']) ? $requestData['initData'] : '';
-    $tgId = getTelegramUserId($initData);
-    if (!$tgId) {
-        $tgId = isset($requestData['user_id']) ? $requestData['user_id'] : '999999999999';
+    return getTelegramUserId($initData);
+}
+
+function normalizeCustomerWithdrawalMethod($raw) {
+    $key = preg_replace('/[^a-z]/', '', strtolower(trim((string)$raw)));
+    $map = ['telebirr'=>'Telebirr','cbebirr'=>'CBE Birr','cbe'=>'CBE Birr','mpesa'=>'M-Pesa'];
+    return $map[$key] ?? null;
+}
+
+function requireWithdrawAdminAuth($pdo) {
+    $adminPass = null;
+    try {
+        $stmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'admin_password' LIMIT 1");
+        $row = $stmt->fetch();
+        if ($row && !empty($row['setting_value'])) $adminPass = $row['setting_value'];
+    } catch (Exception $e) {}
+    if (!$adminPass) $adminPass = getenv('ADMIN_PASSWORD') ?: 'primora2026';
+    $headers = getallheaders();
+    $auth = $headers['Authorization'] ?? $headers['authorization'] ?? '';
+    $provided = '';
+    if (preg_match('/Bearer\s+(.*)$/i', $auth, $m)) {
+        $provided = trim($m[1]);
+        if (strpos($provided, ':') !== false) { $parts=explode(':',$provided); if(count($parts)>=2) $provided=$parts[1]; }
     }
-    return $tgId;
+    if (!$provided || !hash_equals((string)$adminPass, $provided)) {
+        http_response_code(401);
+        echo json_encode(['success'=>false,'error'=>'Unauthorized']);
+        exit;
+    }
+}
+
+function decorateWithdrawalRow($r) {
+    $r['id']=(int)$r['id']; $r['amount']=(float)$r['amount'];
+    // Stable customer-data aliases for px manual payout.
+    $r['method']=$r['bank_name'] ?? null;
+    $r['account_name']=$r['full_name'] ?? null;
+    $r['customer_name']=trim(($r['first_name'] ?? '').' '.($r['last_name'] ?? '')) ?: ($r['full_name'] ?? null);
+    $r['date']=$r['created_at'] ?? null;
+    return $r;
 }
 
 // ─── ROUTE: /withdraw/request (POST) ──────────────────────────────────────
@@ -25,15 +61,20 @@ if ($route === '/withdraw/request') {
         $accountNum = isset($requestData['account_number']) ? trim($requestData['account_number']) : '';
         
         $userId = getWithdrawAuthUserId($requestData);
+        if (!$userId) { http_response_code(401); echo json_encode(['success'=>false,'error'=>'Unauthorized']); exit; }
+        $bankName = normalizeCustomerWithdrawalMethod($bankName);
+        $accountNum = preg_replace('/[\s\-]/', '', $accountNum);
         
         if ($amount <= 0) {
             echo json_encode(['success' => false, 'error' => 'Amount must be greater than zero']);
             exit;
         }
-        if (empty($fullName) || empty($bankName) || empty($accountNum)) {
-            echo json_encode(['success' => false, 'error' => 'All bank details (Full Name, Bank Name, Account Number) are required']);
+        if (strlen($fullName) < 3 || !$bankName || !preg_match('/^\+?\d{9,15}$/', $accountNum)) {
+            http_response_code(422);
+            echo json_encode(['success' => false, 'error' => 'Enter full name, method Telebirr/CBE Birr/M-Pesa, and a valid account/phone number']);
             exit;
         }
+        $amount = round($amount, 2);
         
         $pdo->beginTransaction();
         try {
@@ -72,6 +113,7 @@ if ($route === '/withdraw/request') {
                 'account' => $accountNum
             ]);
             
+            $withdrawalId = (int)$pdo->lastInsertId();
             // Log ledger transaction
             $newReferralBalance = $referralBalance - $amount;
             $stmt = $pdo->prepare('
@@ -87,13 +129,13 @@ if ($route === '/withdraw/request') {
             
             $pdo->commit();
             
-            echo json_encode(['success' => true, 'new_referral_balance' => $newReferralBalance]);
+            $wid=$withdrawalId; echo json_encode(['success' => true, 'id'=>$wid, 'status'=>'pending', 'method'=>$bankName, 'account_name'=>$fullName, 'account_number'=>$accountNum, 'amount'=>$amount, 'new_referral_balance' => $newReferralBalance]);
         } catch (Exception $txErr) {
             $pdo->rollBack();
             throw $txErr;
         }
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'error' => 'Database error: ' . $e->getMessage()]);
+        error_log('[withdraw] '.$e->getMessage()); http_response_code(500); echo json_encode(['success' => false, 'error' => 'System error']);
     }
     exit;
 }
@@ -102,17 +144,13 @@ if ($route === '/withdraw/request') {
 if ($route === '/withdraw/history') {
     try {
         $userId = getWithdrawAuthUserId($requestData);
-        
+        if (!$userId) { http_response_code(401); echo json_encode(['success'=>false,'error'=>'Unauthorized']); exit; }
         $stmt = $pdo->prepare('SELECT * FROM withdrawals WHERE user_id = :user_id ORDER BY created_at DESC');
         $stmt->execute(['user_id' => $userId]);
         $rows = $stmt->fetchAll();
         
         // Normalize outputs
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['amount'] = (float)$r['amount'];
-        }
-        
+        foreach ($rows as &$r) { $r = decorateWithdrawalRow($r); }
         // Fetch current referral balance
         $stmt = $pdo->prepare('SELECT referral_balance FROM auth WHERE tg_id = :user_id');
         $stmt->execute(['user_id' => $userId]);
@@ -121,13 +159,14 @@ if ($route === '/withdraw/history') {
         
         echo json_encode(['success' => true, 'history' => $rows, 'referral_balance' => $referralBalance]);
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'error' => 'Database error: ' . $e->getMessage()]);
+        error_log('[withdraw] '.$e->getMessage()); http_response_code(500); echo json_encode(['success' => false, 'error' => 'System error']);
     }
     exit;
 }
 
 // ─── ROUTE: /withdraw/admin/list (GET admin) ──────────────────────────────
 if ($route === '/withdraw/admin/list') {
+    requireWithdrawAdminAuth($pdo);
     try {
         $stmt = $pdo->prepare('
             SELECT w.*, a.username, a.first_name, a.last_name 
@@ -138,20 +177,17 @@ if ($route === '/withdraw/admin/list') {
         $stmt->execute();
         $rows = $stmt->fetchAll();
         
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['amount'] = (float)$r['amount'];
-        }
-        
-        echo json_encode(['success' => true, 'list' => $rows]);
+        foreach ($rows as &$r) { $r = decorateWithdrawalRow($r); }
+        echo json_encode(['success' => true, 'list' => $rows, 'withdrawals' => $rows]);
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'error' => 'Database error: ' . $e->getMessage()]);
+        error_log('[withdraw] '.$e->getMessage()); http_response_code(500); echo json_encode(['success' => false, 'error' => 'System error']);
     }
     exit;
 }
 
 // ─── ROUTE: /withdraw/admin/approve (POST admin) ──────────────────────────
 if ($route === '/withdraw/admin/approve') {
+    requireWithdrawAdminAuth($pdo);
     try {
         $id = isset($requestData['id']) ? (int)$requestData['id'] : 0;
         if (!$id) {
@@ -171,9 +207,9 @@ if ($route === '/withdraw/admin/approve') {
                 exit;
             }
             
-            if ($w['status'] === 'done') {
+            if ($w['status'] !== 'pending') {
                 $pdo->rollBack();
-                echo json_encode(['success' => false, 'error' => 'Withdrawal is already completed']);
+                echo json_encode(['success' => false, 'error' => 'Withdrawal already processed', 'status' => $w['status']]);
                 exit;
             }
             
@@ -198,7 +234,7 @@ if ($route === '/withdraw/admin/approve') {
             throw $txErr;
         }
     } catch (Exception $e) {
-        echo json_encode(['success' => false, 'error' => 'Database error: ' . $e->getMessage()]);
+        error_log('[withdraw] '.$e->getMessage()); http_response_code(500); echo json_encode(['success' => false, 'error' => 'System error']);
     }
     exit;
 }

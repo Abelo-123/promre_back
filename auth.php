@@ -25,13 +25,14 @@ function getTelegramUser($initData) {
         $userStr   = isset($params['user'])      ? $params['user']             : null;
         $userData  = $userStr                    ? json_decode($userStr, true) : null;
 
-        if (!$hash) {
-            // Local dev fallback
-            return $userData;
+        if (!$hash || !$userData || empty($userData['id'])) {
+            return null;
         }
 
-        // Build data-check string (must exclude hash and signature)
-        unset($params['hash'], $params['signature']);
+        // Bot-token hash check: exclude hash only. The signature field stays
+        // in the data-check string (excluding it made HMAC always fail and
+        // forced the old soft-auth bypass).
+        unset($params['hash']);
         ksort($params);
         $dataCheckArr = [];
         foreach ($params as $key => $val) {
@@ -44,7 +45,7 @@ function getTelegramUser($initData) {
         foreach ($botTokens as $botId => $token) {
             $secret = hash_hmac('sha256', trim($token), 'WebAppData', true);
             $calc   = hash_hmac('sha256', $dataCheckString, $secret);
-            if ($hash === $calc) {
+            if (hash_equals($calc, $hash)) {
                 $isValid = true;
                 if (session_status() === PHP_SESSION_NONE) {
                     @session_start();
@@ -55,15 +56,6 @@ function getTelegramUser($initData) {
         }
 
         if ($isValid) {
-            return $userData;
-        }
-
-        // ── Soft-auth fallback ────────────────────────────────────────────────
-        $authDate = isset($params['auth_date']) ? (int)$params['auth_date'] : 0;
-        $userId   = isset($userData['id'])      ? $userData['id']           : null;
-
-        if ($signature && $userId && $authDate > 0 && (time() - $authDate) < 86400) {
-            error_log('[auth] Soft-auth: HMAC failed but initData is fresh+signed. user=' . $userId);
             return $userData;
         }
 
