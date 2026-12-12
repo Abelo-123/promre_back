@@ -31,6 +31,11 @@ if ($route === '/app/log-init-data') {
 // loads only that reseller's scoped settings; unknown ids fall back to
 // this server's reseller. All other settings stay global as before.
 if ($route === '/app/settings') {
+    // Holiday activation/deactivation must show on reopen/refresh, never
+    // from a cached settings payload.
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Expires: 0');
     $resellerId = primoraResolveRequestedResellerId(primoraRequestedResellerId($requestData ?? []));
     $resellerName = primoraResellerNameFor($resellerId);
     try {
@@ -44,6 +49,15 @@ if ($route === '/app/settings') {
             'rateMultiplier' => 1.0,
             'adminMargin' => 90.0,
             'holidayName' => '',
+            'holiday_name' => '',
+            'holidayText' => '',
+            'holidayActive' => false,
+            'holiday_active' => false,
+            'holidayBannerText' => '',
+            'bannerText' => '',
+            'holiday' => null,
+            'activeHoliday' => null,
+            'discountPercent' => 0.0,
             'maintenanceMode' => false,
             'userCanOrder' => true,
             'marqueeText' => 'Welcome to Primora SMM!',
@@ -113,27 +127,94 @@ if ($route === '/app/settings') {
         $settings['resellerMultiplier'] = $mult['min_rate_multiplier'];
         $settings['rateMultiplier'] = $mult['min_rate_multiplier'];
         
-        // Always check if there is an active holiday in the holidays table
-        try {
-            $hStmt = $pdo->query("SELECT name, discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
-            $activeHolidays = $hStmt->fetchAll();
-            if (!empty($activeHolidays) && ($settings['customization']['features']['holidayPromo'] ?? true)) {
-                $settings['holidayName'] = (string)$activeHolidays[0]['name'];
-                $settings['discountPercent'] = max(0.0, min(100.0, (float)($activeHolidays[0]['discount_percent'] ?? 0)));
-            }
-        } catch (Exception $hErr) {
-            // Ignore if notice or table uninitialized
-        }
-
+        // Holiday propagation: derived from the holidays table on every
+        // request (per reseller, inside its window), so Activate shows on
+        // the next reopen/refresh and Deactivate clears name, banner,
+        // marquee/NEWS and discount immediately. The banner overrides the
+        // welcome marquee/news text in this response only; stored
+        // customization is never rewritten.
         if (!empty($settings['customization']['news']['text'])) {
             $settings['marqueeText'] = $settings['customization']['news']['text'];
         }
+        try {
+            // A scheduled holiday whose start has passed (or an active one
+            // past its end) transitions here on reopen; the locked due
+            // check only runs when such a row actually exists.
+            $hbCols = primoraHbTableColumns($pdo, 'holidays');
+            if (isset($hbCols['reseller_id'])) {
+                [$hbScope, $hbParams] = primoraHbScopeSql('holidays', $resellerId);
+                $dueStmt = $pdo->prepare(
+                    "SELECT COUNT(*) FROM holidays WHERE {$hbScope} AND (
+                        (status = 'scheduled' AND COALESCE(scheduled_at, start_date) <= UTC_TIMESTAMP())
+                        OR (status = 'active' AND activated_at IS NOT NULL AND end_date IS NOT NULL AND end_date < UTC_TIMESTAMP())
+                     )"
+                );
+                $dueStmt->execute($hbParams);
+                if ((int)$dueStmt->fetchColumn() > 0) {
+                    primoraHbRunDue($pdo, $resellerId, 50);
+                }
+            }
+            $activeHoliday = primoraHbActiveHoliday($pdo, $resellerId);
+            $manualDiscount = (float)($settings['discountPercent'] ?? 0);
+            $settings['discountPercent'] = primoraHbEffectiveDiscount($pdo, $manualDiscount, $resellerId);
+            $settings['discount_percent'] = $settings['discountPercent'];
+            $holidayPromoOn = ($settings['customization']['features']['holidayPromo'] ?? true) !== false;
+            if ($activeHoliday && $holidayPromoOn) {
+                $banner = $activeHoliday['banner_text'];
+                $settings['holidayName'] = $activeHoliday['name'];
+                $settings['holiday_name'] = $activeHoliday['name'];
+                $settings['holidayText'] = $banner;
+                $settings['holidayActive'] = true;
+                $settings['holiday_active'] = true;
+                $settings['holidayBannerText'] = $banner;
+                $settings['bannerText'] = $banner;
+                $settings['holiday'] = $activeHoliday;
+                $settings['activeHoliday'] = $activeHoliday;
+                $settings['holidayNotificationText'] = $activeHoliday['notification_message'] ?: $banner;
+                $settings['marqueeText'] = $banner;
+                if (!isset($settings['customization']['news']) || !is_array($settings['customization']['news'])) {
+                    $settings['customization']['news'] = ['mode' => 'scrolling', 'label' => 'SALE', 'text' => $banner, 'speed' => 18];
+                } else {
+                    $settings['customization']['news']['text'] = $banner;
+                    $settings['customization']['news']['label'] = 'SALE';
+                    if (($settings['customization']['news']['mode'] ?? '') === 'hidden') {
+                        $settings['customization']['news']['mode'] = 'scrolling';
+                    }
+                }
+            } else {
+                // No active holiday (or promo feature off): clear every
+                // holiday field so a stale holiday_name setting can never
+                // keep showing after deactivation.
+                $settings['holidayName'] = '';
+                $settings['holiday_name'] = '';
+                $settings['holidayText'] = '';
+                $settings['holidayActive'] = false;
+                $settings['holiday_active'] = false;
+                $settings['holidayBannerText'] = '';
+                $settings['bannerText'] = '';
+                $settings['holiday'] = null;
+                $settings['activeHoliday'] = null;
+                $settings['holidayNotificationText'] = '';
+            }
+        } catch (Throwable $hErr) {
+            error_log('[app/settings] holiday: ' . $hErr->getMessage());
+        }
+
         echo json_encode($settings);
     } catch (Exception $e) {
         echo json_encode([
             'customization' => primoraCustomizationDefaults(),
             'rateMultiplier' => 400.0,
             'holidayName' => '',
+            'holiday_name' => '',
+            'holidayText' => '',
+            'holidayActive' => false,
+            'holiday_active' => false,
+            'holidayBannerText' => '',
+            'bannerText' => '',
+            'holiday' => null,
+            'activeHoliday' => null,
+            'discountPercent' => 0.0,
             'maintenanceMode' => false,
             'userCanOrder' => true,
             'marqueeText' => '',

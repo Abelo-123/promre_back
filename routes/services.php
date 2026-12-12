@@ -307,10 +307,8 @@ if ($route === '/services') {
                 if ($row['setting_key'] === 'rate_multiplier' && !empty($row['setting_value'])) $storedSell = (float)$row['setting_value'];
                 if ($row['setting_key'] === 'discount_percent') $discountPercent = max(0.0, min(100.0, (float)$row['setting_value']));
             }
-            $hStmt = $pdo->query("SELECT discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
-            $activeHolidays = $hStmt->fetchAll();
-            if (!empty($activeHolidays)) $discountPercent = max(0.0, min(100.0, (float)$activeHolidays[0]['discount_percent']));
-        } catch (Exception $e) {}
+            $discountPercent = primoraHbEffectiveDiscount($pdo, $discountPercent, primoraHbResellerId());
+        } catch (Throwable $e) {}
         $mult = resolvePrimoraMultipliers($storedSell, $resellerMultiplier);
         $resellerMultiplier = $mult['min_rate_multiplier'];
         $profitPercent = $mult['profit_percent'];
@@ -468,7 +466,8 @@ if ($route === '/services/top') {
                 if ($row['setting_key'] === 'rate_multiplier' && !empty($row['setting_value'])) $storedSell = (float)$row['setting_value'];
                 if ($row['setting_key'] === 'discount_percent') $discountPercent = max(0.0, min(100.0, (float)$row['setting_value']));
             }
-        } catch (Exception $e) {}
+            $discountPercent = primoraHbEffectiveDiscount($pdo, $discountPercent, primoraHbResellerId());
+        } catch (Throwable $e) {}
         $mult = resolvePrimoraMultipliers($storedSell, $resellerMultiplier);
         $resellerMultiplier = $mult['min_rate_multiplier'];
         $profitPercent = $mult['profit_percent'];

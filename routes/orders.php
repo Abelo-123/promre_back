@@ -186,13 +186,12 @@ if ($route === '/orders/place') {
         $resellerMultiplier = $mult['min_rate_multiplier'];
         $rateMultiplier = $resellerMultiplier;
         $profitPercent = $mult['profit_percent'];
+        // Active holiday (this reseller, inside its window) wins; a stale
+        // holiday discount in settings never applies after deactivation.
+        // Discount is percent of profit only (calculatePrimoraPrice).
         try {
-            $hStmt = $pdo->query("SELECT discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
-            $activeHolidays = $hStmt->fetchAll();
-            if (!empty($activeHolidays)) {
-                $discountPercent = max(0.0, min(100.0, (float)$activeHolidays[0]['discount_percent']));
-            }
-        } catch (Exception $e) {}
+            $discountPercent = primoraHbEffectiveDiscount($pdo, $discountPercent, primoraHbResellerId());
+        } catch (Throwable $e) {}
 
         // 2. Lock user auth row to prevent race conditions
         $stmt = $pdo->prepare('SELECT * FROM auth WHERE tg_id = :tg_id FOR UPDATE');

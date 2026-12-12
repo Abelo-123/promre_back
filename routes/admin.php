@@ -7,26 +7,13 @@
 global $pdo, $requestData, $route;
 
 function syncActiveHolidayToSettings($pdo) {
+    // Delegates to the holiday/broadcast helper: scoped settings keys plus
+    // legacy holiday_name/discount_percent for primore, cleared on
+    // deactivation so the app banner/discount disappears immediately.
     try {
-        $stmt = $pdo->query("SELECT name, discount_percent FROM holidays WHERE status = 'active' ORDER BY id DESC LIMIT 1");
-        $activeRows = $stmt->fetchAll();
-        if (!empty($activeRows)) {
-            $hName = (string)($activeRows[0]['name'] ?? '');
-            $hDisc = (string)($activeRows[0]['discount_percent'] ?? 0);
-            
-            $u1 = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('holiday_name', ?) ON DUPLICATE KEY UPDATE setting_value = ?");
-            $u1->execute([$hName, $hName]);
-            
-            $u2 = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('discount_percent', ?) ON DUPLICATE KEY UPDATE setting_value = ?");
-            $u2->execute([$hDisc, $hDisc]);
-        } else {
-            $u1 = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('holiday_name', '') ON DUPLICATE KEY UPDATE setting_value = ''");
-            $u1->execute();
-            
-            $u2 = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('discount_percent', '0') ON DUPLICATE KEY UPDATE setting_value = '0'");
-            $u2->execute();
-        }
-    } catch (Exception $e) {
+        primoraHbEnsureSchema($pdo);
+        primoraHbSyncHolidaySettings($pdo, primoraHbResellerId());
+    } catch (Throwable $e) {
         error_log('[syncActiveHolidayToSettings] Error: ' . $e->getMessage());
     }
 }
@@ -481,6 +468,7 @@ $joadminRoutes = [
     '/admin/reseller/joadmin/customer-withdrawals',
     '/admin/reseller/joadmin/customer-deposits',
     '/admin/reseller/joadmin/history',
+    '/admin/reseller/joadmin/holiday-broadcast-summary',
 ];
 $joadminLegacyRoutes = [
     '/admin/reseller/deposit/history',
@@ -502,7 +490,13 @@ if ($method === 'GET' && (in_array($route, $joadminRoutes, true)
             'reseller_balance_primore' => $balance,
         ], $settings);
 
-        if ($route === '/admin/reseller/joadmin/status') {
+        if ($route === '/admin/reseller/joadmin/holiday-broadcast-summary') {
+            // Read-only px summary: active/next holiday, broadcast counts,
+            // audience counts, bot blocker. No message content or secrets.
+            echo json_encode(array_merge($base, [
+                'holiday_broadcast' => primoraHbSummary($pdo, primoraHbResellerId()),
+            ]));
+        } elseif ($route === '/admin/reseller/joadmin/status') {
             echo json_encode($base);
         } elseif ($route === '/admin/reseller/joadmin/deposit-history' || $route === '/admin/reseller/deposit/history') {
             echo json_encode(array_merge($base, [
@@ -548,8 +542,53 @@ if ($method === 'GET' && (in_array($route, $joadminRoutes, true)
 }
 
 
+// Scheduler due check: admin password OR scheduler secret header
+// (SCHEDULER_SECRET / CRON_SECRET env). Fail closed when neither matches;
+// an external cron can hit this every minute. Idempotent + locked, so a
+// repeated call never double-activates or double-sends.
+if ($route === '/admin/scheduler/run-due' && $method === 'POST') {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $headers = array_change_key_case(getallheaders() ?: [], CASE_LOWER);
+    $schedulerSecret = primoraEnvVar('SCHEDULER_SECRET', '');
+    if ($schedulerSecret === '') $schedulerSecret = primoraEnvVar('CRON_SECRET', '');
+    $providedSecret = (string)($headers['x-scheduler-secret'] ?? $headers['x-cron-secret'] ?? '');
+    $authHeader = (string)($headers['authorization'] ?? '');
+    $providedPass = '';
+    if (preg_match('/Bearer\s+(.*)$/i', $authHeader, $matches)) {
+        $providedPass = trim($matches[1]);
+        if (strpos($providedPass, ':') !== false) $providedPass = explode(':', $providedPass)[1];
+    }
+    $secretOk = $schedulerSecret !== '' && $providedSecret !== ''
+        && hash_equals($schedulerSecret, $providedSecret);
+    $adminOk = $providedPass !== '' && hash_equals(getEffectiveAdminPassword($pdo), $providedPass);
+    if (!$secretOk && !$adminOk) {
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Unauthorized']);
+        exit;
+    }
+    try {
+        echo json_encode(array_merge(['success' => true],
+            primoraHbRunDue($pdo, primoraHbResellerId(),
+                isset($requestData['batch_limit']) ? (int)$requestData['batch_limit'] : 200)));
+    } catch (Throwable $e) {
+        error_log('[scheduler] ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(['success' => false, 'error' => 'Scheduler run failed']);
+    }
+    exit;
+}
+
 // All remaining /admin/ routes require auth
 verifyAdminAuth($pdo);
+
+// Holiday Calendar + Broadcasting (px copy): admin-protected, reseller
+// scope is the server RESELLER_ID. See routes/holiday_broadcast_admin.php.
+if (strpos($route, '/admin/holidays') === 0 || strpos($route, '/admin/broadcasts') === 0) {
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    require_once __DIR__ . '/holiday_broadcast_admin.php';
+    exit;
+}
 
 // ─── Dashboard ────────────────────────────────────────────────────────
 if ($route === '/admin/dashboard' && $method === 'GET') {
@@ -627,7 +666,21 @@ if ($route === '/admin/settings' && $method === 'GET') {
         // resolved values are returned under their plain names below.
         foreach (array_keys($settings) as $existingKey) {
             if (primoraIsRawScopedSettingKey($existingKey)) unset($settings[$existingKey]);
+            // Scoped holiday keys are resolved below under plain names.
+            if (preg_match('/^(holiday_|discount_source)/', $existingKey)
+                && strpos($existingKey, ':') !== false) unset($settings[$existingKey]);
         }
+        unset($settings['discount_source']);
+        try {
+            $activeHoliday = primoraHbActiveHoliday($pdo, $identity['reseller_id']);
+            $settings['holiday_active'] = $activeHoliday !== null;
+            $settings['active_holiday'] = $activeHoliday;
+            $settings['holiday_banner_text'] = $activeHoliday['banner_text'] ?? '';
+            if ($activeHoliday) {
+                $settings['holiday_name'] = $activeHoliday['name'];
+                $settings['discount_percent'] = (string)$activeHoliday['discount_percent'];
+            }
+        } catch (Throwable $e) {}
         // Normalize corrupted/below-minimum multiplier (live: 1e-23) to main sell value.
         $mult = resolvePrimoraMultipliers($settings['rate_multiplier'] ?? null, $settings['min_rate_multiplier'] ?? null);
         $settings['rate_multiplier'] = (string)$mult['rate_multiplier'];
@@ -750,6 +803,11 @@ if ($route === '/admin/settings' && $method === 'POST') {
         if ($key) {
             $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = ?");
             $stmt->execute([$key, (string)$val, (string)$val]);
+            if ($key === 'discount_percent') {
+                // Manual discount: survives holiday deactivation, unlike a
+                // holiday discount which clears with the holiday.
+                $stmt->execute(['discount_source', 'manual', 'manual']);
+            }
         }
         echo json_encode(['success' => true,
             'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
@@ -1295,101 +1353,7 @@ if ($route === '/admin/reseller/withdrawal-history' && $method === 'GET') {
     }
 }
 
-// ─── Broadcasts ────────────────────────────────────────────────────────
-if ($route === '/admin/broadcasts' && $method === 'GET') {
-    try {
-        $stmt = $pdo->query("
-            SELECT b.*, 
-                   (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'sent') as sent_count,
-                   (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'failed') as failed_count
-            FROM broadcasts b ORDER BY b.id DESC
-        ");
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['sent_count'] = (int)$r['sent_count'];
-            $r['failed_count'] = (int)$r['failed_count'];
-        }
-        echo json_encode($rows);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to load broadcasts']);
-        exit;
-    }
-}
-
-if ($route === '/admin/broadcasts' && $method === 'POST') {
-    try {
-        $msg = $requestData['message'] ?? '';
-        $img = $requestData['imageUrl'] ?? null;
-        $btnText = $requestData['btnText'] ?? 'Open App';
-        $btnUrl = $requestData['btnUrl'] ?? '';
-
-        $stmt = $pdo->prepare("INSERT INTO broadcasts (message, image_url, btn_text, btn_url) VALUES (?, ?, ?, ?)");
-        $stmt->execute([$msg, $img, $btnText, $btnUrl]);
-        $bId = $pdo->lastInsertId();
-
-        echo json_encode(['success' => true, 'broadcast_id' => (int)$bId, 'sent_count' => 0, 'failed_count' => 0]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to create broadcast']);
-        exit;
-    }
-}
-
-if (preg_match('#^/admin/broadcasts/(\d+)$#', $route, $m) && $method === 'DELETE') {
-    try {
-        $bId = (int)$m[1];
-        $stmt = $pdo->prepare("DELETE FROM broadcasts WHERE id = ?");
-        $stmt->execute([$bId]);
-        echo json_encode(['success' => true]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to delete broadcast']);
-        exit;
-    }
-}
-
-if (preg_match('#^/admin/broadcasts/(\d+)/messages$#', $route, $m) && $method === 'GET') {
-    try {
-        $bId = (int)$m[1];
-        $stmt = $pdo->prepare("
-            SELECT bm.*, a.first_name, a.username 
-            FROM broadcast_messages bm 
-            LEFT JOIN auth a ON bm.tg_id = a.tg_id 
-            WHERE bm.broadcast_id = ? ORDER BY bm.id DESC
-        ");
-        $stmt->execute([$bId]);
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['broadcast_id'] = (int)$r['broadcast_id'];
-        }
-        echo json_encode($rows);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to load broadcast message details']);
-        exit;
-    }
-}
-
-if (preg_match('#^/admin/broadcasts/messages/(\d+)$#', $route, $m) && $method === 'DELETE') {
-    try {
-        $mId = (int)$m[1];
-        $stmt = $pdo->prepare("DELETE FROM broadcast_messages WHERE id = ?");
-        $stmt->execute([$mId]);
-        echo json_encode(['success' => true]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to delete message']);
-        exit;
-    }
-}
+// Broadcasts: handled in routes/holiday_broadcast_admin.php (above).
 
 // ─── Users List & Controls ─────────────────────────────────────────────
 if ($route === '/admin/users' && $method === 'GET') {
@@ -1767,149 +1731,7 @@ if ($route === '/admin/finance-stats' && $method === 'GET') {
     }
 }
 
-// ─── Holidays API ─────────────────────────────────────────────────────
-if ($route === '/admin/holidays' && $method === 'GET') {
-    try {
-        $stmt = $pdo->query("SELECT * FROM holidays ORDER BY start_date ASC, id DESC");
-        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rows as &$r) {
-            $r['id'] = (int)$r['id'];
-            $r['discount_percent'] = (int)$r['discount_percent'];
-            $r['is_recurring'] = (int)$r['is_recurring'];
-        }
-        echo json_encode(['success' => true, 'holidays' => $rows]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to load holidays: ' . $e->getMessage()]);
-        exit;
-    }
-}
-
-if ($route === '/admin/holidays' && $method === 'POST') {
-    try {
-        $id = $requestData['id'] ?? null;
-        $name = trim($requestData['name'] ?? '');
-        if (!$name) {
-            http_response_code(400);
-            echo json_encode(['error' => 'Holiday name is required']);
-            exit;
-        }
-
-        $disc = (int)($requestData['discount_percent'] ?? 0);
-        $stat = ($requestData['status'] ?? '') === 'active' ? 'active' : 'inactive';
-        $cat = $requestData['category'] ?? 'custom';
-        $recur = (isset($requestData['is_recurring']) && ($requestData['is_recurring'] === false || $requestData['is_recurring'] === 0)) ? 0 : 1;
-        $desc = $requestData['description'] ?? '';
-        $startDate = !empty($requestData['start_date']) ? $requestData['start_date'] : null;
-        $endDate = !empty($requestData['end_date']) ? $requestData['end_date'] : null;
-
-        if ($id) {
-            $stmt = $pdo->prepare("UPDATE holidays SET name=?, discount_percent=?, status=?, start_date=?, end_date=?, category=?, is_recurring=?, description=? WHERE id=?");
-            $stmt->execute([$name, $disc, $stat, $startDate, $endDate, $cat, $recur, $desc, $id]);
-            $targetId = $id;
-        } else {
-            $stmt = $pdo->prepare("INSERT INTO holidays (name, discount_percent, status, start_date, end_date, category, is_recurring, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmt->execute([$name, $disc, $stat, $startDate, $endDate, $cat, $recur, $desc]);
-            $targetId = $pdo->lastInsertId();
-        }
-
-        if ($stat === 'active' && $targetId) {
-            $u = $pdo->prepare("UPDATE holidays SET status = 'inactive' WHERE id != ?");
-            $u->execute([$targetId]);
-        }
-
-        syncActiveHolidayToSettings($pdo);
-
-        echo json_encode(['success' => true]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to save holiday: ' . $e->getMessage()]);
-        exit;
-    }
-}
-
-if (preg_match('#^/admin/holidays/(\d+)$#', $route, $m) && $method === 'DELETE') {
-    try {
-        $delId = (int)$m[1];
-        $stmt = $pdo->prepare("DELETE FROM holidays WHERE id = ?");
-        $stmt->execute([$delId]);
-        syncActiveHolidayToSettings($pdo);
-        echo json_encode(['success' => true]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to delete holiday']);
-        exit;
-    }
-}
-
-if (preg_match('#^/admin/holidays/(\d+)/toggle$#', $route, $m) && $method === 'POST') {
-    try {
-        $tId = (int)$m[1];
-        $stmt = $pdo->prepare("SELECT * FROM holidays WHERE id = ?");
-        $stmt->execute([$tId]);
-        $row = $stmt->fetch();
-        if (!$row) {
-            http_response_code(404);
-            echo json_encode(['error' => 'Holiday not found']);
-            exit;
-        }
-
-        $newStatus = ($row['status'] === 'active') ? 'inactive' : 'active';
-        if ($newStatus === 'active') {
-            $u = $pdo->prepare("UPDATE holidays SET status = 'inactive' WHERE id != ?");
-            $u->execute([$tId]);
-        }
-
-        $u2 = $pdo->prepare("UPDATE holidays SET status = ? WHERE id = ?");
-        $u2->execute([$newStatus, $tId]);
-
-        syncActiveHolidayToSettings($pdo);
-
-        echo json_encode(['success' => true, 'status' => $newStatus]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to toggle status: ' . $e->getMessage()]);
-        exit;
-    }
-}
-
-if ($route === '/admin/holidays/seed-presets' && $method === 'POST') {
-    try {
-        $presets = [
-            ['name' => 'Enkutatash (Ethiopian New Year) 🌼', 'discount_percent' => 20, 'category' => 'ethiopian', 'description' => 'Happy Ethiopian New Year! Special discount on all boost services.'],
-            ['name' => 'Meskel Celebration ✝️', 'discount_percent' => 15, 'category' => 'ethiopian', 'description' => 'Celebrate Finding of the True Cross with discounted rates.'],
-            ['name' => 'Genna (Ethiopian Christmas) 🎄', 'discount_percent' => 25, 'category' => 'ethiopian', 'description' => 'Merry Christmas! Enjoy holiday special pricing.'],
-            ['name' => 'Timket (Epiphany) 🕊️', 'discount_percent' => 20, 'category' => 'ethiopian', 'description' => 'Blessed Timket! Boost your social media presence for less.'],
-            ['name' => 'Fasika (Ethiopian Easter) 🐣', 'discount_percent' => 20, 'category' => 'ethiopian', 'description' => 'Happy Easter! Special holiday discount unlocked.'],
-            ['name' => 'Eid al-Fitr Mubarak 🌙', 'discount_percent' => 20, 'category' => 'international', 'description' => 'Eid Mubarak! Celebrate with exclusive discount rates.'],
-            ['name' => 'Eid al-Adha Mubarak 🕌', 'discount_percent' => 20, 'category' => 'international', 'description' => 'Blessed Eid al-Adha! Enjoy discounted promotional packages.'],
-            ['name' => 'Black Friday Mega Deal 🛍️', 'discount_percent' => 30, 'category' => 'international', 'description' => 'Biggest discount of the year! Limited time offer.'],
-            ['name' => 'New Year Global Sale 🎆', 'discount_percent' => 15, 'category' => 'international', 'description' => 'Welcome the New Year with reduced rates across all services.']
-        ];
-
-        $added = 0;
-        foreach ($presets as $item) {
-            $c = $pdo->prepare("SELECT id FROM holidays WHERE name = ?");
-            $c->execute([$item['name']]);
-            if (!$c->fetch()) {
-                $ins = $pdo->prepare("INSERT INTO holidays (name, discount_percent, status, category, is_recurring, description) VALUES (?, ?, 'inactive', ?, 1, ?)");
-                $ins->execute([$item['name'], $item['discount_percent'], $item['category'], $item['description']]);
-                $added++;
-            }
-        }
-
-        echo json_encode(['success' => true, 'added' => $added, 'message' => "Successfully imported $added holiday presets!"]);
-        exit;
-    } catch (Exception $e) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to seed presets']);
-        exit;
-    }
-}
+// Holidays: handled in routes/holiday_broadcast_admin.php (above).
 
 // Fallback if route match within /admin not found
 http_response_code(404);
