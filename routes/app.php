@@ -167,18 +167,22 @@ if ($route === '/app/alerts/mark-read') {
 // Route: /app/auth (POST)
 if ($route === '/app/auth') {
     $initData = isset($requestData['initData']) ? $requestData['initData'] : '';
-    $userIdFallback = isset($requestData['user_id']) ? $requestData['user_id'] : '999999999999';
-    
+
     $tgUser = getTelegramUser($initData);
     $tgId = $tgUser && isset($tgUser['id']) ? (string)$tgUser['id'] : null;
-    
+
     if (!$tgId) {
-        $tgId = $userIdFallback;
+        // Never fall back to a dummy Local account: that hid real users'
+        // name/balance when Telegram validation failed. Client keeps the
+        // Telegram-provided name and cached balance on auth failure.
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Not authenticated']);
+        exit;
     }
-    
-    $firstName = $tgUser && isset($tgUser['first_name']) ? $tgUser['first_name'] : 'Local';
-    $lastName = $tgUser && isset($tgUser['last_name']) ? $tgUser['last_name'] : 'User';
-    $username = $tgUser && isset($tgUser['username']) ? $tgUser['username'] : 'local_user';
+
+    $firstName = isset($tgUser['first_name']) ? $tgUser['first_name'] : 'User';
+    $lastName = isset($tgUser['last_name']) ? $tgUser['last_name'] : '';
+    $username = isset($tgUser['username']) ? $tgUser['username'] : '';
     $photoUrl = $tgUser && isset($tgUser['photo_url']) ? $tgUser['photo_url'] : '';
     
     error_log("[DEBUG Auth] Starting auth request. tgId: {$tgId}, firstName: {$firstName}, username: {$username}");

@@ -86,7 +86,9 @@ if ($route === '/balance') {
     $initData = isset($requestData['initData']) ? $requestData['initData'] : '';
     $tgId = getTelegramUserId($initData);
     if (!$tgId) {
-        $tgId = isset($requestData['user_id']) ? $requestData['user_id'] : '999999999999';
+        http_response_code(401);
+        echo json_encode(['success' => false, 'error' => 'Not authenticated']);
+        exit;
     }
     
     try {
