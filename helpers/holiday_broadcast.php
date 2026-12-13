@@ -162,18 +162,54 @@ function primoraHbValidateButton($text, $url) {
     return [$text, $url, null];
 }
 
-function primoraHbPersonalize($message, $recipient, $parseMode = 'HTML') {
-    $name = (string)($recipient['first_name'] ?? '');
-    $username = (string)($recipient['username'] ?? '');
-    if (strtoupper((string)$parseMode) === 'HTML') {
-        $name = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
-        $username = htmlspecialchars($username, ENT_QUOTES, 'UTF-8');
+function primoraHbBroadcastVariables($recipient) {
+    $first = trim((string)($recipient['first_name'] ?? ''));
+    $last = trim((string)($recipient['last_name'] ?? ''));
+    $username = ltrim(trim((string)($recipient['username'] ?? '')), '@');
+    $full = trim($first . ' ' . $last);
+    if ($full === '') $full = $username !== '' ? $username : 'friend';
+    if ($first === '') $first = $full;
+    $balanceRaw = $recipient['balance_snapshot'] ?? $recipient['balance'] ?? null;
+    $balance = is_numeric($balanceRaw) ? (float)$balanceRaw : 0.0;
+    return [
+        'name' => $full,
+        'first_name' => $first,
+        'last_name' => $last,
+        'username' => $username !== '' ? '@' . $username : '',
+        'balance' => number_format($balance, 2, '.', ',') . ' ETB',
+    ];
+}
+
+function primoraHbEscapeVariable($value, $parseMode) {
+    $mode = strtoupper((string)$parseMode);
+    if ($mode === 'HTML') return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+    if ($mode === 'MARKDOWNV2') {
+        return preg_replace('/([_\*\[\]()~`>#+=|{}.!\\-])/', '\\$1', (string)$value);
     }
-    return str_replace(
-        ['{name}', '{first_name}', '{username}'],
-        [$name, $name, $username !== '' ? '@' . ltrim($username, '@') : ''],
-        (string)$message
-    );
+    if ($mode === 'MARKDOWN') {
+        return preg_replace('/([_\*`\[\\])/', '\\$1', (string)$value);
+    }
+    return (string)$value;
+}
+
+// Replace only known personal variables. Unknown {variables} stay plain,
+// exactly as the admin typed them. Values are escaped for the Telegram
+// parse mode; button text passes NONE because inline-button text is plain.
+function primoraHbPersonalize($message, $recipient, $parseMode = 'HTML') {
+    $vars = primoraHbBroadcastVariables(is_array($recipient) ? $recipient : []);
+    return preg_replace_callback('/\{(name|first_name|last_name|username|balance)\}/',
+        function ($m) use ($vars, $parseMode) {
+            return primoraHbEscapeVariable($vars[$m[1]] ?? '', $parseMode);
+        }, (string)$message);
+}
+
+function primoraHbRenderBroadcastForRecipient($broadcast, $recipient) {
+    $parseMode = $broadcast['parse_mode'] ?? 'HTML';
+    $message = primoraHbPersonalize($broadcast['message'] ?? '', $recipient, $parseMode);
+    $btnText = trim(primoraHbPersonalize($broadcast['btn_text'] ?? '', $recipient, 'NONE'));
+    if (function_exists('mb_substr')) $btnText = mb_substr($btnText, 0, 64, 'UTF-8');
+    else $btnText = substr($btnText, 0, 64);
+    return ['message' => $message, 'btn_text' => $btnText];
 }
 
 function primoraHbDiscountLabel($discountPercent) {
@@ -342,6 +378,10 @@ function primoraHbEnsureSchema($pdo) {
             tg_id VARCHAR(32) NOT NULL,
             username VARCHAR(64) NULL,
             first_name VARCHAR(128) NULL,
+            last_name VARCHAR(128) NULL,
+            balance_snapshot DECIMAL(14,2) NULL,
+            rendered_message TEXT NULL,
+            rendered_btn_text VARCHAR(64) NULL,
             telegram_message_id BIGINT NULL,
             status VARCHAR(32) NOT NULL DEFAULT 'pending',
             error_message TEXT NULL,
@@ -398,6 +438,10 @@ function primoraHbEnsureSchema($pdo) {
             'broadcast_messages' => [
                 'reseller_id' => "VARCHAR(64) NOT NULL DEFAULT 'primore'",
                 'username' => 'VARCHAR(64) NULL', 'first_name' => 'VARCHAR(128) NULL',
+                'last_name' => 'VARCHAR(128) NULL',
+                'balance_snapshot' => 'DECIMAL(14,2) NULL',
+                'rendered_message' => 'TEXT NULL',
+                'rendered_btn_text' => 'VARCHAR(64) NULL',
                 'attempt_count' => 'INT NOT NULL DEFAULT 0',
                 'sent_at' => 'DATETIME NULL',
                 'created_at' => 'DATETIME DEFAULT CURRENT_TIMESTAMP',
@@ -773,13 +817,13 @@ function primoraHbResolveSingle($pdo, $requestData) {
     $row = null;
     try {
         if ($tgId !== '') {
-            $stmt = $pdo->prepare('SELECT tg_id, username, first_name, last_name FROM auth WHERE CAST(tg_id AS CHAR) = ? LIMIT 1');
+            $stmt = $pdo->prepare('SELECT tg_id, username, first_name, last_name, balance FROM auth WHERE CAST(tg_id AS CHAR) = ? LIMIT 1');
             $stmt->execute([$tgId]);
             $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
         }
         if (!$row && $username !== '') {
             $stmt = $pdo->prepare(
-                "SELECT tg_id, username, first_name, last_name FROM auth
+                "SELECT tg_id, username, first_name, last_name, balance FROM auth
                  WHERE LOWER(REPLACE(COALESCE(username, ''), '@', '')) = LOWER(?) LIMIT 1"
             );
             $stmt->execute([$username]);
@@ -810,7 +854,7 @@ function primoraHbAudienceRecipients($pdo, $audience, $requestData = [], $limit 
     $where = "a.tg_id IS NOT NULL AND a.tg_id <> '' AND a.tg_id REGEXP '^[0-9]+$'";
     if ($audience === 'paying') $where .= ' AND ' . primoraHbPayingSql();
     if ($audience === 'new') $where .= ' AND NOT ' . primoraHbPayingSql();
-    $sql = "SELECT a.tg_id, a.username, a.first_name, a.last_name FROM auth a
+    $sql = "SELECT a.tg_id, a.username, a.first_name, a.last_name, a.balance FROM auth a
             WHERE {$where} ORDER BY a.tg_id ASC";
     if ($limit !== null) $sql .= ' LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset;
     try {
@@ -820,7 +864,7 @@ function primoraHbAudienceRecipients($pdo, $audience, $requestData = [], $limit 
         // only for 'all'; paying/new must not silently widen.
         if ($audience !== 'all') throw $e;
         $rows = $pdo->query(
-            "SELECT tg_id, username, first_name, last_name FROM auth
+            "SELECT tg_id, username, first_name, last_name, balance FROM auth
              WHERE tg_id REGEXP '^[0-9]+$' ORDER BY tg_id ASC"
             . ($limit !== null ? ' LIMIT ' . (int)$limit . ' OFFSET ' . (int)$offset : '')
         )->fetchAll(PDO::FETCH_ASSOC);
@@ -836,6 +880,27 @@ function primoraHbAudienceRecipients($pdo, $audience, $requestData = [], $limit 
         $out[] = $row;
     }
     return $out;
+}
+
+// Refresh name/balance from auth at send time (scheduled broadcasts use
+// the balance when they actually go out), preserving stored snapshots.
+function primoraHbEnrichBroadcastRecipient($pdo, $recipient) {
+    if (!is_array($recipient) || empty($recipient['tg_id'])) return $recipient;
+    try {
+        $stmt = $pdo->prepare('SELECT username, first_name, last_name, balance FROM auth WHERE CAST(tg_id AS CHAR) = ? LIMIT 1');
+        $stmt->execute([(string)$recipient['tg_id']]);
+        $auth = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($auth) {
+            foreach (['username', 'first_name', 'last_name'] as $key) {
+                if (!empty($auth[$key])) $recipient[$key] = $auth[$key];
+            }
+            if (isset($auth['balance']) && is_numeric($auth['balance'])) {
+                $recipient['balance'] = (float)$auth['balance'];
+                $recipient['balance_snapshot'] = (float)$auth['balance'];
+            }
+        }
+    } catch (Throwable $e) {}
+    return $recipient;
 }
 
 function primoraHbAudienceCounts($pdo) {
@@ -986,13 +1051,14 @@ function primoraHbLocalPhotoPath($imageUrl) {
 }
 
 function primoraHbSendToRecipient($broadcast, $recipient) {
-    $message = primoraHbPersonalize($broadcast['message'] ?? '', $recipient, $broadcast['parse_mode'] ?? 'HTML');
+    $rendered = primoraHbRenderBroadcastForRecipient($broadcast, $recipient);
+    $message = $rendered['message'];
     $params = ['chat_id' => (string)$recipient['tg_id']];
     $parseMode = strtoupper((string)($broadcast['parse_mode'] ?? 'HTML'));
     if (in_array($parseMode, ['HTML', 'MARKDOWNV2'], true)) {
         $params['parse_mode'] = $parseMode === 'MARKDOWNV2' ? 'MarkdownV2' : 'HTML';
     }
-    $btnText = trim((string)($broadcast['btn_text'] ?? ''));
+    $btnText = $rendered['btn_text'];
     $btnUrl = trim((string)($broadcast['btn_url'] ?? ''));
     if ($btnText !== '' && $btnUrl !== '') {
         $params['reply_markup'] = ['inline_keyboard' => [[['text' => $btnText, 'url' => $btnUrl]]]];
@@ -1143,12 +1209,17 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
             $recipients = primoraHbAudienceRecipients($pdo, $broadcast['audience'] ?? 'all', $requestData);
             $ins = $pdo->prepare(
                 "INSERT IGNORE INTO broadcast_messages
-                    (broadcast_id, reseller_id, tg_id, username, first_name, status)
-                 VALUES (?, ?, ?, ?, ?, 'pending')"
+                    (broadcast_id, reseller_id, tg_id, username, first_name, last_name,
+                     balance_snapshot, rendered_message, rendered_btn_text, status)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')"
             );
             foreach ($recipients as $recipient) {
+                $rendered = primoraHbRenderBroadcastForRecipient($broadcast, $recipient);
                 $ins->execute([(int)$broadcastId, $resellerId, (string)$recipient['tg_id'],
-                    $recipient['username'] ?? null, $recipient['first_name'] ?? null]);
+                    $recipient['username'] ?? null, $recipient['first_name'] ?? null,
+                    $recipient['last_name'] ?? null,
+                    isset($recipient['balance']) && is_numeric($recipient['balance']) ? (float)$recipient['balance'] : null,
+                    $rendered['message'], $rendered['btn_text']]);
             }
         }
         // Reclaim stale 'sending' recipient rows from a crashed runner.
@@ -1178,6 +1249,19 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
             );
             $claimRow->execute([(int)$recipientRow['id']]);
             if ($claimRow->rowCount() !== 1) continue;
+            $recipientRow = primoraHbEnrichBroadcastRecipient($pdo, $recipientRow);
+            $rendered = primoraHbRenderBroadcastForRecipient($broadcast, $recipientRow);
+            $pdo->prepare(
+                "UPDATE broadcast_messages SET username = ?, first_name = ?, last_name = ?,
+                        balance_snapshot = ?, rendered_message = ?, rendered_btn_text = ?
+                 WHERE id = ?"
+            )->execute([
+                $recipientRow['username'] ?? null, $recipientRow['first_name'] ?? null,
+                $recipientRow['last_name'] ?? null,
+                isset($recipientRow['balance_snapshot']) && is_numeric($recipientRow['balance_snapshot'])
+                    ? (float)$recipientRow['balance_snapshot'] : null,
+                $rendered['message'], $rendered['btn_text'], (int)$recipientRow['id'],
+            ]);
             $result = primoraHbSendToRecipient($broadcast, $recipientRow);
             if (primoraHbDeliveryConfirmed($result, $recipientRow['tg_id'] ?? '')) {
                 $messageId = (int)$result['result']['message_id'];
