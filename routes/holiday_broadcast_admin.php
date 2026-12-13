@@ -431,9 +431,14 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         } catch (Throwable $e) {
             hbError('Failed to resolve audience', 500);
         }
-        $sample = array_slice(array_map(function ($r) {
+        $sample = array_slice(array_map(function ($r) use ($fields) {
+            $rendered = primoraHbRenderBroadcastForRecipient($fields, $r);
             return ['tg_id' => (string)$r['tg_id'], 'username' => $r['username'] ?? null,
                 'first_name' => $r['first_name'] ?? null,
+                'last_name' => $r['last_name'] ?? null,
+                'balance' => isset($r['balance']) && is_numeric($r['balance']) ? (float)$r['balance'] : null,
+                'rendered_message' => $rendered['message'],
+                'rendered_btn_text' => $rendered['btn_text'],
                 'found_in_auth' => !empty($r['found_in_auth'])];
         }, $recipients), 0, 20);
         $identity = primoraHbBotConfigured() ? primoraHbVerifyBotIdentity() : ['ok' => false, 'error_code' => 'bot_token_missing', 'error' => 'BOT_TOKEN env is not set; a real send would be blocked.'];
@@ -445,7 +450,8 @@ if (strpos($route, '/admin/broadcasts') === 0) {
             'audience_label' => primoraHbAudienceLabel($fields['audience']),
             'recipient_count' => count($recipients),
             'counts' => primoraHbAudienceCounts($pdo),
-            'sample_recipients' => $sample,
+            'sample_recipients' => $sample, 'sample' => $sample,
+            'sample_preview' => $sample[0] ?? null,
             'message' => $fields['message'], 'image_url' => $fields['image_url'],
             'btn_text' => $fields['btn_text'], 'btn_url' => $fields['btn_url'],
             'button_shown' => $fields['btn_text'] !== '' && $fields['btn_url'] !== '',
@@ -527,8 +533,17 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         if ($error) hbError($error, $code);
         if (primoraHbBool($requestData['dry_run'] ?? false)) {
             $recipients = primoraHbAudienceRecipients($pdo, $fields['audience'], array_merge($requestData, ['target_tg_id' => $fields['target_tg_id'] ?? '', 'target_username' => $fields['target_username'] ?? '']));
+            $sample = array_slice(array_map(function ($r) use ($fields) {
+                $rendered = primoraHbRenderBroadcastForRecipient($fields, $r);
+                return ['tg_id' => (string)$r['tg_id'], 'username' => $r['username'] ?? null,
+                    'first_name' => $r['first_name'] ?? null, 'last_name' => $r['last_name'] ?? null,
+                    'balance' => isset($r['balance']) && is_numeric($r['balance']) ? (float)$r['balance'] : null,
+                    'rendered_message' => $rendered['message'], 'rendered_btn_text' => $rendered['btn_text']];
+            }, $recipients), 0, 20);
             hbJson(['success' => true, 'dry_run' => true, 'sent' => false, 'created' => false,
                 'audience' => $fields['audience'], 'recipient_count' => count($recipients),
+                'sample_recipients' => $sample, 'sample' => $sample,
+                'sample_preview' => $sample[0] ?? null,
                 'bot_configured' => primoraHbBotConfigured(), 'reseller_id' => $resellerId]);
         }
         $sendNow = !array_key_exists('send_now', $requestData)
@@ -562,8 +577,9 @@ if (strpos($route, '/admin/broadcasts') === 0) {
     if (preg_match('#^/admin/broadcasts/messages/(\d+)$#', $route, $m)) {
         $messageId = (int)$m[1];
         $stmt = $pdo->prepare(
-            'SELECT bm.*, b.message AS broadcast_message, b.image_url, b.btn_text, b.btn_url, b.parse_mode
+            'SELECT bm.*, b.message AS broadcast_message, b.image_url, b.btn_text, b.btn_url, b.parse_mode, a.last_name AS auth_last_name, a.balance AS auth_balance
              FROM broadcast_messages bm JOIN broadcasts b ON b.id = bm.broadcast_id
+             LEFT JOIN auth a ON bm.tg_id = a.tg_id
              WHERE bm.id = ? AND (bm.reseller_id = ? OR b.reseller_id = ?) LIMIT 1'
         );
         $stmt->execute([$messageId, $resellerId, $resellerId]);
@@ -585,6 +601,10 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         }
         if ($method === 'PUT' || $method === 'PATCH' || $method === 'POST') {
             $message = trim((string)($requestData['message'] ?? ''));
+            $recipientForRender = $row;
+            if (empty($recipientForRender['last_name']) && !empty($row['auth_last_name'])) $recipientForRender['last_name'] = $row['auth_last_name'];
+            if (!isset($recipientForRender['balance_snapshot']) || $recipientForRender['balance_snapshot'] === null) $recipientForRender['balance'] = $row['auth_balance'] ?? null;
+            $renderedMessage = primoraHbPersonalize($message, $recipientForRender, $row['parse_mode'] ?? 'HTML');
             $imageUrl = trim((string)($requestData['imageUrl'] ?? $requestData['image_url'] ?? $row['image_url'] ?? ''));
             if ($message === '' && $imageUrl === '') hbError('Message or photo is required', 422);
             if ($imageUrl !== '' && !primoraHbValidateHttpsUrl($imageUrl)) {
@@ -595,11 +615,11 @@ if (strpos($route, '/admin/broadcasts') === 0) {
                     'message_id' => (int)$row['telegram_message_id']];
                 if (($row['parse_mode'] ?? 'HTML') === 'HTML') $params['parse_mode'] = 'HTML';
                 if ($imageUrl !== '') {
-                    $params['media'] = ['type' => 'photo', 'media' => $imageUrl, 'caption' => $message];
+                    $params['media'] = ['type' => 'photo', 'media' => $imageUrl, 'caption' => $renderedMessage];
                     if (($row['parse_mode'] ?? 'HTML') === 'HTML') $params['media']['parse_mode'] = 'HTML';
                     $result = primoraHbTelegramCall('editMessageMedia', $params);
                 } else {
-                    $params['text'] = $message;
+                    $params['text'] = $renderedMessage;
                     $result = primoraHbTelegramCall('editMessageText', $params);
                 }
                 if (empty($result['ok'])) {
@@ -608,8 +628,8 @@ if (strpos($route, '/admin/broadcasts') === 0) {
                         ['error_code' => $result['error_code'] ?? 'telegram_error']);
                 }
             }
-            $pdo->prepare('UPDATE broadcast_messages SET custom_message = ? WHERE id = ?')
-                ->execute([$message, $messageId]);
+            $pdo->prepare('UPDATE broadcast_messages SET custom_message = ?, rendered_message = ? WHERE id = ?')
+                ->execute([$message, $renderedMessage, $messageId]);
             hbJson(['success' => true, 'id' => $messageId]);
         }
         hbError('Method not allowed', 405);
@@ -623,9 +643,14 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         $offset = ($page - 1) * $limit;
         $stmt = $pdo->prepare(
             "SELECT bm.*, COALESCE(bm.first_name, a.first_name) AS first_name,
-                    COALESCE(bm.username, a.username) AS username
+                    COALESCE(bm.last_name, a.last_name) AS last_name,
+                    COALESCE(bm.username, a.username) AS username,
+                    COALESCE(bm.balance_snapshot, a.balance) AS balance_snapshot,
+                    b.message AS broadcast_message, b.btn_text AS broadcast_btn_text,
+                    b.parse_mode AS broadcast_parse_mode
              FROM broadcast_messages bm
              LEFT JOIN auth a ON bm.tg_id = a.tg_id
+             JOIN broadcasts b ON b.id = bm.broadcast_id
              WHERE bm.broadcast_id = ? ORDER BY bm.id DESC LIMIT {$limit} OFFSET {$offset}"
         );
         $stmt->execute([(int)$m[1]]);
@@ -635,6 +660,15 @@ if (strpos($route, '/admin/broadcasts') === 0) {
             $row['broadcast_id'] = (int)$row['broadcast_id'];
             $row['tg_id'] = (string)$row['tg_id'];
             $row['delivered'] = ($row['status'] ?? '') === 'sent' && (int)($row['telegram_message_id'] ?? 0) > 0;
+            if (empty($row['rendered_message'])) {
+                $fallback = primoraHbRenderBroadcastForRecipient([
+                    'message' => $row['custom_message'] ?? $row['broadcast_message'] ?? '',
+                    'btn_text' => $row['broadcast_btn_text'] ?? '',
+                    'parse_mode' => $row['broadcast_parse_mode'] ?? 'HTML',
+                ], $row);
+                $row['rendered_message'] = $fallback['message'];
+                if (empty($row['rendered_btn_text'])) $row['rendered_btn_text'] = $fallback['btn_text'];
+            }
         }
         if (($requestData['format'] ?? '') === 'object' || isset($requestData['page'])) {
             $counts = primoraHbRefreshBroadcastCounts($pdo, (int)$m[1]);
@@ -736,8 +770,10 @@ if (strpos($route, '/admin/broadcasts') === 0) {
                     'broadcast' => primoraHbShapeBroadcast(primoraHbFetchBroadcast($pdo, $id, $resellerId))]);
             }
             $stmt = $pdo->prepare(
-                "SELECT * FROM broadcast_messages WHERE broadcast_id = ? AND status = 'sent'
-                 AND telegram_message_id IS NOT NULL"
+                "SELECT bm.*, a.last_name AS auth_last_name, a.balance AS auth_balance
+                 FROM broadcast_messages bm LEFT JOIN auth a ON bm.tg_id = a.tg_id
+                 WHERE bm.broadcast_id = ? AND bm.status = 'sent'
+                 AND bm.telegram_message_id IS NOT NULL"
             );
             $stmt->execute([$id]);
             $updated = 0;
@@ -745,10 +781,13 @@ if (strpos($route, '/admin/broadcasts') === 0) {
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $params = ['chat_id' => (string)$row['tg_id'],
                     'message_id' => (int)$row['telegram_message_id']];
-                $text = primoraHbPersonalize($fields['message'], $row, $fields['parse_mode']);
-                if ($fields['btn_text'] !== '' && $fields['btn_url'] !== '') {
+                if (empty($row['last_name']) && !empty($row['auth_last_name'])) $row['last_name'] = $row['auth_last_name'];
+                if (!isset($row['balance_snapshot']) || $row['balance_snapshot'] === null) $row['balance'] = $row['auth_balance'] ?? null;
+                $rendered = primoraHbRenderBroadcastForRecipient($fields, $row);
+                $text = $rendered['message'];
+                if ($rendered['btn_text'] !== '' && $fields['btn_url'] !== '') {
                     $params['reply_markup'] = ['inline_keyboard' => [[
-                        ['text' => $fields['btn_text'], 'url' => $fields['btn_url']]]]];
+                        ['text' => $rendered['btn_text'], 'url' => $fields['btn_url']]]]];
                 }
                 if ($fields['image_url']) {
                     $params['media'] = ['type' => 'photo', 'media' => $fields['image_url'],
@@ -760,7 +799,11 @@ if (strpos($route, '/admin/broadcasts') === 0) {
                     if ($fields['parse_mode'] === 'HTML') $params['parse_mode'] = 'HTML';
                     $result = primoraHbTelegramCall('editMessageText', $params);
                 }
-                if (!empty($result['ok'])) $updated++; else $failed++;
+                if (!empty($result['ok'])) {
+                    $updated++;
+                    $pdo->prepare('UPDATE broadcast_messages SET rendered_message = ?, rendered_btn_text = ? WHERE id = ?')
+                        ->execute([$text, $rendered['btn_text'], (int)$row['id']]);
+                } else $failed++;
                 usleep(40000);
             }
             hbJson(['success' => true, 'updated_count' => $updated, 'failed_count' => $failed,
