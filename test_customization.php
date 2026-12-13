@@ -151,10 +151,12 @@ $both = normalizePrimoraCustomization([
     ],
 ]);
 check('appearance mode kept', $both['appearance']['mode'] === 'light');
-check('dark deletions kept', $both['appearance']['dark']['profileButton']['visible'] === false
-    && $both['appearance']['dark']['features']['notifications'] === false
-    && $both['appearance']['dark']['features']['search'] === false);
-check('light social deletion kept', $both['appearance']['light']['socials'][0]['visible'] === false);
+check('canonical dark deletions both modes', $both['appearance']['dark']['profileButton']['visible'] === false
+    && $both['appearance']['light']['profileButton']['visible'] === false
+    && $both['appearance']['light']['features']['notifications'] === false
+    && $both['appearance']['light']['features']['search'] === false);
+check('canonical brand shared', $both['appearance']['dark']['brandPrimaryColor'] === '#ffd700'
+    && $both['appearance']['light']['brandPrimaryColor'] === '#ffd700');
 check('appearance round trip', normalizePrimoraCustomization(json_encode($both)) === $both);
 
 // Header profile elements: defaults, order, custom icon validation.
@@ -248,10 +250,10 @@ $shapeHist = normalizePrimoraCustomization([
 ]);
 check('shapes/history kept', $shapeHist['shapes']['social'] === 'hexagon'
     && $shapeHist['shapes']['card'] === 'arch' && $shapeHist['historyTemplate'] === 'timeline');
-check('shape/history per variant', $shapeHist['appearance']['dark']['shapes']['social'] === 'square'
+check('shape/history canonical both modes', $shapeHist['appearance']['dark']['shapes']['social'] === 'square'
+    && $shapeHist['appearance']['light']['shapes']['social'] === 'square'
     && $shapeHist['appearance']['dark']['historyTemplate'] === 'compact'
-    && $shapeHist['appearance']['light']['shapes']['social'] === 'circle'
-    && $shapeHist['appearance']['light']['historyTemplate'] === 'table');
+    && $shapeHist['appearance']['light']['historyTemplate'] === 'compact');
 check('shape/history round trip', normalizePrimoraCustomization(json_encode($shapeHist)) === $shapeHist);
 
 // NEWS display types: all modes kept per variant, legacy hidden -> disabled,
@@ -267,8 +269,8 @@ check('news invalid mode falls back scrolling',
 $newsVar = normalizePrimoraCustomization(['appearance' => ['mode' => 'system',
     'dark' => ['news' => ['mode' => 'typewriter']],
     'light' => ['news' => ['mode' => 'card']]]]);
-check('news mode per variant', $newsVar['appearance']['dark']['news']['mode'] === 'typewriter'
-    && $newsVar['appearance']['light']['news']['mode'] === 'card');
+check('news mode canonical both modes', $newsVar['appearance']['dark']['news']['mode'] === 'typewriter'
+    && $newsVar['appearance']['light']['news']['mode'] === 'typewriter');
 check('news mode round trip', normalizePrimoraCustomization(json_encode($newsVar)) === $newsVar);
 
 
@@ -289,5 +291,71 @@ check('theme forced visible core', $themeVisible($themeForced['layout']['pages']
 check('theme forced visible dark', $themeVisible($themeForced['appearance']['dark']['layout']['pages']['more']) === true);
 check('theme forced visible light', $themeVisible($themeForced['appearance']['light']['layout']['pages']['more']) === true);
 check('theme forced round trip', normalizePrimoraCustomization(json_encode($themeForced)) === $themeForced);
+
+
+// Canonical night mode: custom Black (square, 4 socials, no Add Funds /
+// bell / search / NEWS) wins over untouched Light default. Light keeps
+// the exact structure, only surfaces become light.
+$visibleSocials = function ($v) {
+    return array_values(array_map(function ($x) { return $x['id']; },
+        array_filter($v['socials'], function ($x) { return $x['visible']; })));
+};
+$photo = normalizePrimoraCustomization([
+    'appearance' => ['mode' => 'system',
+        'dark' => [
+            'brandPrimaryColor' => '#111111', 'brandSecondaryColor' => '#ffffff',
+            'socials' => [
+                ['id' => 'telegram', 'label' => 'Telegram', 'icon' => 'telegram', 'visible' => true, 'bgColor' => '#000000', 'iconColor' => '#ffffff', 'textColor' => '#ffffff'],
+                ['id' => 'tiktok', 'label' => 'TikTok', 'icon' => 'tiktok', 'visible' => true, 'bgColor' => '#000000', 'iconColor' => '#ffffff', 'textColor' => '#ffffff'],
+                ['id' => 'youtube', 'label' => 'YouTube', 'icon' => 'youtube', 'visible' => true, 'bgColor' => '#000000', 'iconColor' => '#ffffff', 'textColor' => '#ffffff'],
+                ['id' => 'instagram', 'label' => 'Instagram', 'icon' => 'instagram', 'visible' => true, 'bgColor' => '#000000', 'iconColor' => '#ffffff', 'textColor' => '#ffffff'],
+                ['id' => 'top', 'label' => 'Top', 'icon' => 'top', 'visible' => false],
+                ['id' => 'facebook', 'label' => 'Facebook', 'icon' => 'facebook', 'visible' => false],
+                ['id' => 'twitter', 'label' => 'Twitter/X', 'icon' => 'twitter', 'visible' => false],
+                ['id' => 'other', 'label' => 'Other', 'icon' => 'other', 'visible' => false],
+            ],
+            'shapes' => ['social' => 'square', 'header' => 'square', 'tab' => 'square', 'button' => 'square', 'card' => 'square'],
+            'news' => ['mode' => 'disabled', 'label' => 'NEWS', 'text' => '', 'speed' => 18],
+            'profileButton' => ['visible' => false],
+            'features' => ['notifications' => false, 'search' => false],
+            'layout' => ['pageStyles' => ['order' => ['bg' => '#000000', 'text' => '#ffffff', 'padding' => 0, 'gap' => 8]]],
+        ],
+        'light' => [
+            'brandPrimaryColor' => '#b45309', 'brandSecondaryColor' => '#0f766e',
+            'shapes' => ['social' => 'circle'],
+            'layout' => ['pageStyles' => ['order' => ['bg' => '#fff7ed', 'text' => '#1c1917', 'padding' => 0, 'gap' => 0]]],
+        ],
+    ],
+]);
+check('photo canonical mode dark', $photo['appearance']['canonicalMode'] === 'dark');
+check('photo social count/order both modes',
+    $visibleSocials($photo['appearance']['dark']) === ['telegram', 'tiktok', 'youtube', 'instagram']
+    && $visibleSocials($photo['appearance']['light']) === ['telegram', 'tiktok', 'youtube', 'instagram']);
+check('photo square both modes', $photo['appearance']['light']['shapes']['social'] === 'square');
+check('photo hidden elements both modes',
+    $photo['appearance']['light']['profileButton']['visible'] === false
+    && $photo['appearance']['light']['features']['notifications'] === false
+    && $photo['appearance']['light']['features']['search'] === false
+    && $photo['appearance']['light']['news']['mode'] === 'disabled');
+check('photo light surface light, dark black kept',
+    primoraIsLightHex($photo['appearance']['light']['layout']['pageStyles']['order']['bg'])
+    && $photo['appearance']['dark']['layout']['pageStyles']['order']['bg'] === '#000000'
+    && primoraIsLightHex($photo['appearance']['light']['socials'][0]['bgColor']));
+check('photo brand shared', $photo['appearance']['light']['brandPrimaryColor'] === '#111111');
+check('photo canonical round trip', normalizePrimoraCustomization(json_encode($photo)) === $photo);
+
+// Both customised: core-matching variant is canonical (last edited slot).
+$coreMatch = normalizePrimoraCustomization([
+    'news' => ['mode' => 'card', 'label' => 'NEWS', 'text' => '', 'speed' => 18],
+    'appearance' => ['mode' => 'system',
+        'dark' => ['news' => ['mode' => 'typewriter']],
+        'light' => ['news' => ['mode' => 'card'],
+            'layout' => ['pageStyles' => ['order' => ['bg' => '#fff7ed', 'text' => '#1c1917']]]],
+    ],
+]);
+check('core matching light canonical', $coreMatch['appearance']['canonicalMode'] === 'light'
+    && $coreMatch['appearance']['dark']['news']['mode'] === 'card'
+    && $coreMatch['appearance']['light']['news']['mode'] === 'card');
+check('core match round trip', normalizePrimoraCustomization(json_encode($coreMatch)) === $coreMatch);
 
 echo "All customization tests passed\n";
