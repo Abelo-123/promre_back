@@ -78,6 +78,18 @@ checkHb('discount floor is base cost', abs($floor['customer_price'] - 220) < 0.0
 $msg = primoraHbPersonalize('Hi {name} {username}',
     ['first_name' => '<Abel>', 'username' => 'Paxyo'], 'HTML');
 checkHb('personalize + escape', $msg === 'Hi &lt;Abel&gt; @Paxyo');
+$person = ['first_name' => 'Abel', 'last_name' => 'Abate', 'username' => '@Paxyo', 'balance' => 973.63];
+checkHb('personalize all variables',
+    primoraHbPersonalize('Hi {name}, {first_name} {last_name} {username}, balance {balance}', $person, 'HTML')
+    === 'Hi Abel Abate, Abel Abate @Paxyo, balance 973.63 ETB');
+checkHb('personalize unknown variable plain',
+    primoraHbPersonalize('Hi {name} {unknown}', $person, 'HTML') === 'Hi Abel Abate {unknown}');
+checkHb('personalize markdownv2 escape',
+    primoraHbPersonalize('Hi {name}', ['first_name' => 'A_B!', 'username' => 'x'], 'MarkdownV2')
+    === 'Hi A\\_B\\!');
+$rendered = primoraHbRenderBroadcastForRecipient(
+    ['message' => 'Photo hi {first_name}', 'btn_text' => 'Open, {first_name}', 'parse_mode' => 'HTML'], $person);
+checkHb('render caption and button', $rendered === ['message' => 'Photo hi Abel', 'btn_text' => 'Open, Abel']);
 
 // Shape: active in window, tags, days badge fields.
 $shaped = primoraHbShapeHoliday([
