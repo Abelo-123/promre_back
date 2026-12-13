@@ -858,11 +858,54 @@ function primoraHbAudienceCounts($pdo) {
 
 // ─── Telegram sending (env BOT_TOKEN only) ─────────────────────────────
 
-function primoraHbTelegramCall($method, $params, $photoFile = null) {
+function primoraHbExpectedBotUsername() {
+    $name = ltrim(primoraHbEnv('BOT_USERNAME', 'Primora444_bot'), '@');
+    return preg_match('/^[A-Za-z0-9_]{5,64}$/', $name) ? $name : 'Primora444_bot';
+}
+
+function primoraHbExpectedBotId() {
+    $id = primoraHbEnv('BOT_ID', '8590320768');
+    return preg_match('/^\d+$/', $id) ? $id : '8590320768';
+}
+
+function primoraHbClassifyTelegramError($description, $httpCode = 0) {
+    $d = strtolower((string)$description);
+    if (strpos($d, 'bot was blocked') !== false || strpos($d, 'blocked by the user') !== false) {
+        return ['error_code' => 'recipient_blocked_bot',
+            'error' => 'Recipient has blocked @' . primoraHbExpectedBotUsername() . '. Ask them to unblock the bot and press Start, then retry.'];
+    }
+    if (strpos($d, "bot can't initiate conversation") !== false
+        || strpos($d, 'chat not found') !== false
+        || strpos($d, 'user is deactivated') !== false) {
+        return ['error_code' => 'recipient_not_started',
+            'error' => 'Recipient has not started @' . primoraHbExpectedBotUsername() . ' yet (or the chat is unavailable). Ask them to open the bot and press Start, then retry.'];
+    }
+    if ((int)$httpCode === 401 || strpos($d, 'unauthorized') !== false) {
+        return ['error_code' => 'bot_token_invalid',
+            'error' => 'BOT_TOKEN is invalid or revoked. Set the @' . primoraHbExpectedBotUsername() . ' token in Render env and retry.'];
+    }
+    return ['error_code' => 'telegram_error',
+        'error' => (string)$description !== '' ? (string)$description : 'Telegram send failed'];
+}
+
+function primoraHbDeliveryConfirmed($result, $recipientTgId = '') {
+    if (empty($result['ok']) || !is_array($result['result'] ?? null)) return false;
+    $messageId = (int)($result['result']['message_id'] ?? 0);
+    if ($messageId <= 0) return false;
+    $chatId = (string)($result['result']['chat']['id'] ?? '');
+    return $chatId === '' || (string)$recipientTgId === '' || $chatId === (string)$recipientTgId;
+}
+
+function primoraHbFinalBroadcastStatus($sent, $failed, $total) {
+    if ((int)$total === 0 || (int)$sent === 0) return 'failed';
+    return (int)$failed > 0 ? 'partial' : 'sent';
+}
+
+function primoraHbTelegramRaw($method, $params, $photoFile = null) {
     $token = primoraHbBotToken();
     if ($token === '') {
         return ['ok' => false, 'error_code' => 'bot_token_missing',
-            'error' => 'BOT_TOKEN env is not set on this backend; broadcast sending is blocked. Set BOT_TOKEN (Primora bot) in the service environment and retry.'];
+            'error' => 'BOT_TOKEN env is not set on this backend; broadcast sending is blocked. Set the @' . primoraHbExpectedBotUsername() . ' token in Render env and retry.'];
     }
     $url = "https://api.telegram.org/bot{$token}/{$method}";
     $ch = curl_init($url);
@@ -886,10 +929,49 @@ function primoraHbTelegramCall($method, $params, $photoFile = null) {
         return ['ok' => true, 'result' => $data['result'] ?? null];
     }
     $description = is_array($data) ? (string)($data['description'] ?? '') : '';
+    $classified = primoraHbClassifyTelegramError(
+        $description !== '' ? $description : ($curlError ?: ('Telegram HTTP ' . $code)), $code);
     return ['ok' => false, 'http_code' => $code,
-        'error_code' => 'telegram_error',
-        'error' => $description !== '' ? $description : ($curlError ?: ('Telegram HTTP ' . $code)),
+        'error_code' => $classified['error_code'], 'error' => $classified['error'],
+        'telegram_description' => $description,
         'retry_after' => (int)($data['parameters']['retry_after'] ?? 0)];
+}
+
+function primoraHbVerifyBotIdentity() {
+    static $cached = null;
+    if ($cached !== null) return $cached;
+    $token = primoraHbBotToken();
+    if ($token === '') {
+        return $cached = ['ok' => false, 'error_code' => 'bot_token_missing',
+            'error' => 'BOT_TOKEN env is not set on this backend; broadcast sending is blocked. Set the @' . primoraHbExpectedBotUsername() . ' token in Render env and retry.'];
+    }
+    $tokenBotId = explode(':', $token, 2)[0];
+    if ($tokenBotId !== primoraHbExpectedBotId()) {
+        return $cached = ['ok' => false, 'error_code' => 'bot_token_wrong_bot',
+            'error' => 'BOT_TOKEN belongs to a different bot, not @' . primoraHbExpectedBotUsername() . '. Broadcast blocked so it does not go to the wrong bot chat. Set the Primora444 bot token in Render env.'];
+    }
+    $me = primoraHbTelegramRaw('getMe', []);
+    if (empty($me['ok']) || !is_array($me['result'] ?? null)) {
+        return $cached = ['ok' => false,
+            'error_code' => $me['error_code'] ?? 'bot_token_invalid',
+            'error' => $me['error'] ?? 'Could not verify BOT_TOKEN with Telegram getMe.'];
+    }
+    $username = (string)($me['result']['username'] ?? '');
+    $botId = (string)($me['result']['id'] ?? '');
+    if (strcasecmp($username, primoraHbExpectedBotUsername()) !== 0 || $botId !== primoraHbExpectedBotId()) {
+        return $cached = ['ok' => false, 'error_code' => 'bot_token_wrong_bot',
+            'bot_username' => $username,
+            'error' => 'BOT_TOKEN is @' . ($username !== '' ? $username : 'unknown') . ', not @' . primoraHbExpectedBotUsername() . '. Broadcast blocked so it does not go to the wrong bot chat.'];
+    }
+    return $cached = ['ok' => true, 'bot_username' => $username, 'bot_id' => $botId];
+}
+
+function primoraHbTelegramCall($method, $params, $photoFile = null) {
+    if ($method !== 'getMe') {
+        $identity = primoraHbVerifyBotIdentity();
+        if (empty($identity['ok'])) return $identity;
+    }
+    return primoraHbTelegramRaw($method, $params, $photoFile);
 }
 
 function primoraHbLocalPhotoPath($imageUrl) {
@@ -976,7 +1058,7 @@ function primoraHbFetchBroadcast($pdo, $id, $resellerId) {
     [$scope, $params] = primoraHbScopeSql('b', $resellerId);
     $stmt = $pdo->prepare(
         "SELECT b.*,
-                (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'sent') AS sent_count,
+                (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'sent' AND bm.telegram_message_id IS NOT NULL AND bm.telegram_message_id > 0) AS sent_count,
                 (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'failed') AS failed_count
          FROM broadcasts b WHERE b.id = ? AND {$scope} LIMIT 1"
     );
@@ -988,7 +1070,7 @@ function primoraHbFetchBroadcast($pdo, $id, $resellerId) {
 function primoraHbRefreshBroadcastCounts($pdo, $broadcastId) {
     $stmt = $pdo->prepare(
         "SELECT COUNT(*) AS total,
-                SUM(status = 'sent') AS sent,
+                SUM(status = 'sent' AND telegram_message_id IS NOT NULL AND telegram_message_id > 0) AS sent,
                 SUM(status = 'failed') AS failed,
                 SUM(status IN ('pending', 'sending')) AS pending
          FROM broadcast_messages WHERE broadcast_id = ?"
@@ -1009,31 +1091,38 @@ function primoraHbRefreshBroadcastCounts($pdo, $broadcastId) {
 // Process one broadcast: claim it, materialise recipients once, send a
 // bounded batch. Idempotent: sent recipients are never resent; a second
 // runner cannot claim a fresh lock; stale locks (>10 min) can resume.
-function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit = 200) {
+function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit = 200, $retryFailed = false) {
     primoraHbEnsureSchema($pdo);
     $broadcast = primoraHbFetchBroadcast($pdo, $broadcastId, $resellerId);
     if (!$broadcast) return ['ok' => false, 'http' => 404, 'error' => 'Broadcast not found'];
-    if (in_array($broadcast['status'], ['cancelled', 'sent', 'completed', 'failed'], true)
-        && (int)($broadcast['total_recipients'] ?? 0) > 0) {
+    if (in_array($broadcast['status'], ['cancelled', 'sent', 'completed'], true)
+        && (int)($broadcast['total_recipients'] ?? 0) > 0 && !$retryFailed) {
         $counts = primoraHbRefreshBroadcastCounts($pdo, $broadcastId);
-        return ['ok' => true, 'status' => $broadcast['status'], 'already_processed' => true,
-            'sent_count' => $counts['sent'], 'failed_count' => $counts['failed'],
-            'total_recipients' => $counts['total']];
+        if ($counts['sent'] > 0 && $counts['pending'] === 0) {
+            return ['ok' => true, 'status' => $broadcast['status'], 'already_processed' => true,
+                'sent_count' => $counts['sent'], 'delivered_count' => $counts['sent'],
+                'failed_count' => $counts['failed'], 'pending_count' => 0,
+                'total_recipients' => $counts['total']];
+        }
     }
-    if (!primoraHbBotConfigured()) {
+    $identity = primoraHbVerifyBotIdentity();
+    if (empty($identity['ok'])) {
         $upd = $pdo->prepare(
             "UPDATE broadcasts SET status = 'blocked', last_error = ? WHERE id = ?"
         );
-        $upd->execute(['BOT_TOKEN env is not set; sending blocked (no fallback token).', (int)$broadcastId]);
-        return ['ok' => false, 'http' => 503, 'error_code' => 'bot_token_missing',
-            'error' => 'BOT_TOKEN env is not set on this backend; broadcast sending is blocked. Set BOT_TOKEN (Primora bot) in the service environment and retry.',
-            'status' => 'blocked', 'broadcast_id' => (int)$broadcastId];
+        $upd->execute([substr((string)$identity['error'], 0, 1000), (int)$broadcastId]);
+        return ['ok' => false, 'http' => 503,
+            'error_code' => $identity['error_code'] ?? 'bot_token_missing',
+            'error' => $identity['error'],
+            'bot_username' => $identity['bot_username'] ?? null,
+            'status' => 'blocked', 'broadcast_id' => (int)$broadcastId,
+            'sent_count' => 0, 'delivered_count' => 0, 'failed_count' => 0];
     }
     $lockToken = bin2hex(random_bytes(16));
     $claim = $pdo->prepare(
         "UPDATE broadcasts SET status = 'sending', lock_token = ?, locked_at = UTC_TIMESTAMP(),
                 started_at = COALESCE(started_at, UTC_TIMESTAMP())
-         WHERE id = ? AND (status IN ('draft', 'scheduled', 'blocked', 'queued', 'sent', 'failed')
+         WHERE id = ? AND (status IN ('draft', 'scheduled', 'blocked', 'queued', 'sent', 'failed', 'partial')
                OR (status = 'sending' AND (locked_at IS NULL OR locked_at < UTC_TIMESTAMP() - INTERVAL 10 MINUTE)))"
     );
     $claim->execute([$lockToken, (int)$broadcastId]);
@@ -1069,6 +1158,12 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
                AND updated_at < UTC_TIMESTAMP() - INTERVAL 10 MINUTE"
         )->execute([(int)$broadcastId]);
 
+        if ($retryFailed) {
+            $pdo->prepare(
+                "UPDATE broadcast_messages SET status = 'pending', error_message = NULL
+                 WHERE broadcast_id = ? AND status = 'failed'"
+            )->execute([(int)$broadcastId]);
+        }
         $batchLimit = max(1, min(1000, (int)$batchLimit));
         $stmt = $pdo->prepare(
             "SELECT * FROM broadcast_messages WHERE broadcast_id = ? AND status = 'pending'
@@ -1084,8 +1179,8 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
             $claimRow->execute([(int)$recipientRow['id']]);
             if ($claimRow->rowCount() !== 1) continue;
             $result = primoraHbSendToRecipient($broadcast, $recipientRow);
-            if (!empty($result['ok'])) {
-                $messageId = $result['result']['message_id'] ?? null;
+            if (primoraHbDeliveryConfirmed($result, $recipientRow['tg_id'] ?? '')) {
+                $messageId = (int)$result['result']['message_id'];
                 $pdo->prepare(
                     "UPDATE broadcast_messages SET status = 'sent', telegram_message_id = ?,
                             error_message = NULL, sent_at = UTC_TIMESTAMP() WHERE id = ?"
@@ -1093,7 +1188,7 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
             } else {
                 $pdo->prepare(
                     "UPDATE broadcast_messages SET status = 'failed', error_message = ? WHERE id = ?"
-                )->execute([substr((string)($result['error'] ?? 'Send failed'), 0, 1000), (int)$recipientRow['id']]);
+                )->execute([substr((string)($result['error'] ?? 'Telegram did not confirm delivery with a message_id; not marked sent.'), 0, 1000), (int)$recipientRow['id']]);
                 if (!empty($result['retry_after'])) {
                     sleep(min(30, (int)$result['retry_after']));
                 }
@@ -1102,8 +1197,7 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
         }
         $counts = primoraHbRefreshBroadcastCounts($pdo, $broadcastId);
         if ($counts['pending'] === 0) {
-            $finalStatus = $counts['total'] === 0 ? 'failed'
-                : ($counts['failed'] > 0 && $counts['sent'] === 0 ? 'failed' : 'sent');
+            $finalStatus = primoraHbFinalBroadcastStatus($counts['sent'], $counts['failed'], $counts['total']);
             $pdo->prepare(
                 "UPDATE broadcasts SET status = ?, completed_at = UTC_TIMESTAMP(),
                         lock_token = NULL, locked_at = NULL,
@@ -1124,7 +1218,22 @@ function primoraHbProcessBroadcast($pdo, $broadcastId, $resellerId, $batchLimit 
             )->execute([(int)$broadcastId, $lockToken]);
             $status = 'sending';
         }
-        return ['ok' => true, 'status' => $status, 'broadcast_id' => (int)$broadcastId,
+        $firstError = null;
+        if ($counts['failed'] > 0) {
+            $errStmt = $pdo->prepare(
+                "SELECT error_message FROM broadcast_messages
+                 WHERE broadcast_id = ? AND status = 'failed' AND error_message IS NOT NULL
+                 ORDER BY id ASC LIMIT 1"
+            );
+            $errStmt->execute([(int)$broadcastId]);
+            $firstError = $errStmt->fetchColumn() ?: null;
+        }
+        $deliveredOk = $counts['sent'] > 0;
+        return ['ok' => $deliveredOk, 'status' => $status, 'broadcast_id' => (int)$broadcastId,
+            'http' => $deliveredOk ? 200 : 502,
+            'error_code' => $deliveredOk ? null : 'broadcast_not_delivered',
+            'error' => $deliveredOk ? null : ($firstError ?: 'Broadcast was not delivered to anyone.'),
+            'bot_username' => $identity['bot_username'] ?? primoraHbExpectedBotUsername(),
             'sent_count' => $counts['sent'], 'delivered_count' => $counts['sent'],
             'failed_count' => $counts['failed'], 'pending_count' => $counts['pending'],
             'total_recipients' => $counts['total']];
