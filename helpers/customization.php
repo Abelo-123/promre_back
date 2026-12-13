@@ -134,6 +134,31 @@ function primoraCustomizationCoreDefaults() {
         'invite' => ['enabled' => true, 'label' => 'Invite Friends', 'rewardText' => ''],
         'shapes' => ['social' => 'circle', 'header' => 'circle', 'tab' => 'pill', 'button' => 'pill', 'card' => 'rounded'],
         'historyTemplate' => 'table',
+        // Empty = follow theme brand/page colours; explicit admin colours
+        // are canonical across Light/Black (surface contrast only).
+        'historyColors' => [
+        'cardBg' => '',
+        'headerBg' => '',
+        'headerText' => '',
+        'rowText' => '',
+        'mutedText' => '',
+        'orderId' => '',
+        'service' => '',
+        'qty' => '',
+        'charge' => '',
+        'statusCancelled' => '',
+        'statusProcessing' => '',
+        'statusCompleted' => '',
+        'statusPartial' => '',
+        'statusPending' => '',
+        'border' => '',
+        'searchBg' => '',
+        'searchText' => '',
+        'searchBorder' => '',
+        'searchFocus' => '',
+        'filterActiveBg' => '',
+        'filterActiveText' => '',
+        ],
         'features' => [
             'verifyPhone' => true, 'search' => true, 'notifications' => true,
             'categories' => true, 'topServices' => true, 'historyFilters' => true,
@@ -585,8 +610,15 @@ function primoraNormalizeCustomizationCore($input) {
         if (in_array($shapeVal, $shapeKinds, true)) $out['shapes'][$shapeKey] = $shapeVal;
     }
     $historyVal = is_scalar($input['historyTemplate'] ?? null) ? (string)$input['historyTemplate'] : '';
-    if (in_array($historyVal, ['table','classic','cards','compact','timeline','chips','grouped','grid','minimal','detailed'], true)) {
+    if (in_array($historyVal, ['table','original-panel','classic','cards','compact','timeline','chips','grouped','grid','minimal','detailed'], true)) {
         $out['historyTemplate'] = $historyVal;
+    }
+
+    $historyColorsIn = (isset($input['historyColors']) && is_array($input['historyColors']))
+        ? $input['historyColors'] : [];
+    foreach (array_keys($out['historyColors']) as $historyColorKey) {
+        $out['historyColors'][$historyColorKey] =
+            primoraCleanColor($historyColorsIn[$historyColorKey] ?? '');
     }
 
     if (!empty($input['invite']) && is_array($input['invite'])) {
@@ -744,7 +776,7 @@ function primoraColorFingerprint($c) {
     $parts = [
         array_map(function ($x) { return [$x['textColor'], $x['iconColor'], $x['bgColor']]; }, $c['socials']),
         array_map(function ($x) { return [$x['textColor'], $x['bgColor'], $x['activeColor'], $x['iconColor']]; }, $c['tabs']),
-        $c['header'],
+        $c['header'], $c['historyColors'] ?? [],
     ];
     foreach ($c['layout']['pageStyles'] as $st) $parts[] = [$st['bg'], $st['text']];
     foreach ($c['layout']['pages'] as $blocks) foreach ($blocks as $b) $parts[] = $b['colors'];
@@ -861,6 +893,30 @@ function primoraTransformVariantForMode($source, $sourceMode, $targetMode, $prim
             $h['customItems'][$i]['color'] = primoraForegroundForMode($x['color'], $bg ?: $pageBg, $targetMode, 3);
         }
         unset($h);
+
+        if (!empty($c['historyColors']) && is_array($c['historyColors'])) {
+            $hc = &$c['historyColors'];
+            foreach (['cardBg', 'headerBg', 'searchBg'] as $k) {
+                $hc[$k] = primoraSurfaceForMode($hc[$k] ?? '', $targetMode, 'card');
+            }
+            foreach (['border', 'searchBorder'] as $k) {
+                $hc[$k] = primoraSurfaceForMode($hc[$k] ?? '', $targetMode, 'border');
+            }
+            $against = !empty($hc['cardBg']) ? $hc['cardBg'] : $pageBg;
+            foreach (['headerText', 'rowText', 'mutedText', 'service', 'qty', 'searchText'] as $k) {
+                $hc[$k] = primoraForegroundForMode($hc[$k] ?? '', $against, $targetMode);
+            }
+            foreach (['orderId', 'charge', 'statusCancelled', 'statusProcessing',
+                'statusCompleted', 'statusPartial', 'statusPending', 'searchFocus'] as $k) {
+                $hc[$k] = primoraForegroundForMode($hc[$k] ?? '', $against, $targetMode, 3);
+            }
+            $hc['filterActiveBg'] = primoraSurfaceForMode($hc['filterActiveBg'] ?? '', $targetMode, 'card');
+            if (!empty($hc['filterActiveText'])) {
+                $hc['filterActiveText'] = primoraForegroundForMode($hc['filterActiveText'],
+                    !empty($hc['filterActiveBg']) ? $hc['filterActiveBg'] : $against, $targetMode);
+            }
+            unset($hc);
+        }
     }
     $c['brandPrimaryColor'] = $primary;
     $c['brandSecondaryColor'] = $secondary;
