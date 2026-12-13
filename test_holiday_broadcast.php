@@ -95,4 +95,17 @@ $inactive = primoraHbShapeHoliday([
 ]);
 checkHb('shape inactive', $inactive['is_active'] === false);
 
+// Single-person target: admin picker field names, @username, masked display.
+checkHb('single recipient_tg_id accepted',
+    primoraHbSingleTargetInput(['recipient_tg_id' => 779060335, 'recipient_username' => '@Paxyo'])
+        === ['779060335', 'Paxyo']);
+checkHb('single target fields accepted',
+    primoraHbSingleTargetInput(['target_tg_id' => ' 779060335 ', 'target_username' => '@paxyo'])
+        === ['779060335', 'paxyo']);
+checkHb('single masked id falls back to username',
+    primoraHbSingleTargetInput(['recipient_tg_id' => '7790***335', 'username' => '@Paxyo'])
+        === ['', 'Paxyo']);
+checkHb('single username in id field',
+    primoraHbSingleTargetInput(['tg_id' => '@Paxyo']) === ['', 'Paxyo']);
+
 echo "All holiday/broadcast tests passed\n";
