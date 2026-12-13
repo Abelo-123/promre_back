@@ -255,6 +255,35 @@ check('shape/history canonical both modes', $shapeHist['appearance']['dark']['sh
     && $shapeHist['appearance']['dark']['historyTemplate'] === 'compact'
     && $shapeHist['appearance']['light']['historyTemplate'] === 'compact');
 check('shape/history round trip', normalizePrimoraCustomization(json_encode($shapeHist)) === $shapeHist);
+$originalPanel = normalizePrimoraCustomization([
+    'historyTemplate' => 'original-panel',
+    'appearance' => ['mode'=>'system','canonicalMode'=>'dark',
+        'dark' => ['historyTemplate'=>'original-panel'], 'light' => []],
+]);
+check('original panel history canonical both modes',
+    $originalPanel['historyTemplate'] === 'original-panel'
+    && $originalPanel['appearance']['dark']['historyTemplate'] === 'original-panel'
+    && $originalPanel['appearance']['light']['historyTemplate'] === 'original-panel');
+check('original panel history round trip',
+    normalizePrimoraCustomization(json_encode($originalPanel)) === $originalPanel);
+
+// History colours: explicit canonical both modes, empty = theme-derived.
+$histColors = normalizePrimoraCustomization([
+    'historyColors' => ['orderId'=>'#123456','charge'=>'#654321','cardBg'=>'#101827',
+        'statusCancelled'=>'#ff0000','service'=>'bogus'],
+    'appearance' => ['mode'=>'system','canonicalMode'=>'dark',
+        'dark' => ['historyColors'=>['orderId'=>'#123456','charge'=>'#654321','cardBg'=>'#101827','statusCancelled'=>'#ff0000']],
+        'light' => []],
+]);
+check('history colors explicit kept, invalid empty',
+    $histColors['appearance']['dark']['historyColors']['orderId'] === '#123456'
+    && $histColors['appearance']['dark']['historyColors']['service'] === '');
+check('history colors canonical light surface only',
+    $histColors['appearance']['light']['historyColors']['orderId'] === '#123456'
+    && $histColors['appearance']['light']['historyColors']['charge'] === '#654321'
+    && $histColors['appearance']['light']['historyColors']['cardBg'] === '#ffffff'
+    && $histColors['appearance']['light']['historyColors']['statusProcessing'] === '');
+check('history colors round trip', normalizePrimoraCustomization(json_encode($histColors)) === $histColors);
 
 // NEWS display types: all modes kept per variant, legacy hidden -> disabled,
 // invalid falls back to scrolling.
