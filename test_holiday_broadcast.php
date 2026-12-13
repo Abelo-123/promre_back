@@ -108,4 +108,17 @@ checkHb('single masked id falls back to username',
 checkHb('single username in id field',
     primoraHbSingleTargetInput(['tg_id' => '@Paxyo']) === ['', 'Paxyo']);
 
+// Delivery truth: ok without message_id is not delivered.
+checkHb('delivery needs message_id', !primoraHbDeliveryConfirmed(['ok' => true, 'result' => []], '779060335'));
+checkHb('delivery confirmed matching chat', primoraHbDeliveryConfirmed(
+    ['ok' => true, 'result' => ['message_id' => 42, 'chat' => ['id' => 779060335]]], '779060335'));
+checkHb('delivery wrong chat rejected', !primoraHbDeliveryConfirmed(
+    ['ok' => true, 'result' => ['message_id' => 42, 'chat' => ['id' => 111]]], '779060335'));
+checkHb('final status all failed', primoraHbFinalBroadcastStatus(0, 1, 1) === 'failed');
+checkHb('final status partial', primoraHbFinalBroadcastStatus(1, 1, 2) === 'partial');
+checkHb('final status sent', primoraHbFinalBroadcastStatus(1, 0, 1) === 'sent');
+checkHb('blocked classified', primoraHbClassifyTelegramError('Forbidden: bot was blocked by the user', 403)['error_code'] === 'recipient_blocked_bot');
+checkHb('not started classified', primoraHbClassifyTelegramError("Bad Request: bot can't initiate conversation with a user", 400)['error_code'] === 'recipient_not_started');
+checkHb('expected bot', primoraHbExpectedBotUsername() === 'Primora444_bot' && primoraHbExpectedBotId() === '8590320768');
+
 echo "All holiday/broadcast tests passed\n";
