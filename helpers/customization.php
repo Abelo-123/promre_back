@@ -613,10 +613,11 @@ function primoraNormalizeCustomizationCore($input) {
     return $out;
 }
 
-// Version 3: separate dark/light appearance variants, per reseller.
-// Each variant is a full core customization plus its own brand colors, so
-// admin can pick a different template/layout for dark and light. The
-// top-level fields remain the admin default variant for old clients.
+// One canonical customisation: Light/Black is night mode only.
+// Structure + brand are shared; mode only transforms surface/text/border
+// contrast. Legacy divergent variants canonicalise on normalize:
+// core-matching variant wins (core = last published/edited slot),
+// otherwise the more customised variant wins over an untouched default.
 function primoraAppearanceVariant($input, $fallbackCore, $fallbackPrimary, $fallbackSecondary) {
     $core = is_array($input) && !empty($input)
         ? primoraNormalizeCustomizationCore($input)
@@ -627,7 +628,6 @@ function primoraAppearanceVariant($input, $fallbackCore, $fallbackPrimary, $fall
     $core['brandSecondaryColor'] = $secondary !== '' ? $secondary : $fallbackSecondary;
     return $core;
 }
-
 function primoraIsLightHex($hex) {
     if (!preg_match('/^#[0-9a-f]{6}$/', strtolower((string)$hex))) return false;
     $r = hexdec(substr($hex, 1, 2)) / 255;
@@ -635,34 +635,295 @@ function primoraIsLightHex($hex) {
     $b = hexdec(substr($hex, 5, 2)) / 255;
     return (0.2126 * $r + 0.7152 * $g + 0.0722 * $b) > 0.55;
 }
-
+function primoraHexToHsl($hex) {
+    if (!preg_match('/^#[0-9a-f]{6}$/', strtolower((string)$hex))) return null;
+    $r = hexdec(substr($hex, 1, 2)) / 255; $g = hexdec(substr($hex, 3, 2)) / 255; $b = hexdec(substr($hex, 5, 2)) / 255;
+    $max = max($r, $g, $b); $min = min($r, $g, $b); $l = ($max + $min) / 2;
+    if ($max === $min) return [0, 0, $l];
+    $d = $max - $min;
+    $sat = $l > 0.5 ? $d / (2 - $max - $min) : $d / ($max + $min);
+    if ($max === $r) $h = ($g - $b) / $d + ($g < $b ? 6 : 0);
+    elseif ($max === $g) $h = ($b - $r) / $d + 2;
+    else $h = ($r - $g) / $d + 4;
+    return [$h * 60, $sat, $l];
+}
+function primoraHslToHex($h, $s, $l) {
+    $c = (1 - abs(2 * $l - 1)) * $s; $x = $c * (1 - abs(fmod($h / 60, 2) - 1)); $m = $l - $c / 2;
+    if ($h < 60) $rgb = [$c, $x, 0]; elseif ($h < 120) $rgb = [$x, $c, 0];
+    elseif ($h < 180) $rgb = [0, $c, $x]; elseif ($h < 240) $rgb = [0, $x, $c];
+    elseif ($h < 300) $rgb = [$x, 0, $c]; else $rgb = [$c, 0, $x];
+    $out = '#';
+    foreach ($rgb as $v) $out .= str_pad(dechex((int)round(($v + $m) * 255)), 2, '0', STR_PAD_LEFT);
+    return $out;
+}
+function primoraLuminance($hex) {
+    if (!preg_match('/^#[0-9a-f]{6}$/', strtolower((string)$hex))) return 0;
+    $f = function ($v) { $x = $v / 255; return $x <= 0.03928 ? $x / 12.92 : pow(($x + 0.055) / 1.055, 2.4); };
+    return 0.2126 * $f(hexdec(substr($hex, 1, 2))) + 0.7152 * $f(hexdec(substr($hex, 3, 2)))
+        + 0.0722 * $f(hexdec(substr($hex, 5, 2)));
+}
+function primoraContrast($a, $b) {
+    $x = max(primoraLuminance($a), primoraLuminance($b));
+    $y = min(primoraLuminance($a), primoraLuminance($b));
+    return ($x + 0.05) / ($y + 0.05);
+}
+function primoraSurfaceForMode($hex, $mode, $kind = 'card') {
+    if ($hex === '' || $hex === null) return '';
+    $hsl = primoraHexToHsl($hex);
+    if (!$hsl) return $hex;
+    $light = $mode === 'light';
+    $defaults = $light
+        ? ['#080d19' => '#fff7ed', '#101827' => '#ffffff', '#0d1526' => '#ffffff', '#2a3650' => '#fed7aa']
+        : ['#fff7ed' => '#080d19', '#ffffff' => '#101827', '#fed7aa' => '#2a3650'];
+    if (isset($defaults[strtolower($hex)])) return $defaults[strtolower($hex)];
+    if ($light ? $hsl[2] >= 0.72 : $hsl[2] <= 0.32) return strtolower($hex);
+    $l = $light ? ($kind === 'page' ? 0.96 : ($kind === 'border' ? 0.82 : 0.97))
+        : ($kind === 'page' ? 0.06 : ($kind === 'border' ? 0.28 : 0.10));
+    return primoraHslToHex($hsl[0], min($hsl[1], $light ? 0.38 : 0.45), $l);
+}
+function primoraForegroundForMode($hex, $bg, $mode, $min = 4.5) {
+    if ($hex === '' || $hex === null) return '';
+    $hsl = primoraHexToHsl($hex);
+    if (!$hsl || !primoraHexToHsl($bg)) return strtolower($hex);
+    $defaults = $mode === 'light'
+        ? ['#94a3b8' => '#57534e', '#ffd700' => '#9a3412', '#00f5d4' => '#0f766e', '#e2e8f0' => '#1c1917']
+        : ['#57534e' => '#94a3b8', '#78716c' => '#94a3b8'];
+    if (isset($defaults[strtolower($hex)])) return $defaults[strtolower($hex)];
+    if (primoraContrast($hex, $bg) >= $min) return strtolower($hex);
+    if ($hsl[1] < 0.08) return $mode === 'light' ? '#1c1917' : '#ffffff';
+    $l = $hsl[2];
+    for ($i = 0; $i < 40; $i++) {
+        $l += $mode === 'light' ? -0.025 : 0.025;
+        if ($l <= 0.08 || $l >= 0.94) break;
+        $candidate = primoraHslToHex($hsl[0], $hsl[1], $l);
+        if (primoraContrast($candidate, $bg) >= $min) return $candidate;
+    }
+    return primoraHslToHex($hsl[0], $hsl[1], $mode === 'light' ? 0.22 : 0.82);
+}
+function primoraCanonicalStructure($c) {
+    $strip = function ($v) use (&$strip) {
+        if (!is_array($v)) return $v;
+        $out = [];
+        foreach ($v as $k => $x) {
+            if (in_array($k, ['color', 'bgColor', 'borderColor'], true)) continue;
+            $out[$k] = $strip($x);
+        }
+        return $out;
+    };
+    $pages = []; $styles = [];
+    foreach ($c['layout']['pages'] as $page => $blocks) {
+        $pages[$page] = [];
+        foreach ($blocks as $b) {
+            $pages[$page][] = [$b['id'], $b['type'], $b['label'], $b['text'], $b['url'], $b['action'] ?? '',
+                $b['visible'], (string)$b['width'], $b['height'], $b['font'], $b['padding'], $b['margin'],
+                $b['radius'], $b['align']];
+        }
+        $st = $c['layout']['pageStyles'][$page];
+        $styles[$page] = [$st['padding'], $st['gap']];
+    }
+    return [
+        'socials' => array_map(function ($x) { return [$x['id'], $x['label'], $x['icon'], $x['visible'], $x['target']]; }, $c['socials']),
+        'tabs' => array_map(function ($x) { return [$x['id'], $x['label'], $x['icon'], $x['visible'], $x['font'], $x['height']]; }, $c['tabs']),
+        'news' => $c['news'], 'profileButton' => $c['profileButton'], 'header' => $strip($c['header']),
+        'invite' => $c['invite'], 'shapes' => $c['shapes'], 'historyTemplate' => $c['historyTemplate'],
+        'features' => $c['features'],
+        'layout' => ['orderCustomized' => !empty($c['layout']['orderCustomized']),
+            'pageStyles' => $styles, 'pages' => $pages],
+    ];
+}
+function primoraDiffCount($a, $b) {
+    if ($a === $b) return 0;
+    if (!is_array($a) || !is_array($b)) return 1;
+    $n = 0;
+    foreach (array_unique(array_merge(array_keys($a), array_keys($b))) as $k) {
+        $n += primoraDiffCount($a[$k] ?? null, $b[$k] ?? null);
+    }
+    return $n;
+}
+function primoraColorFingerprint($c) {
+    $parts = [
+        array_map(function ($x) { return [$x['textColor'], $x['iconColor'], $x['bgColor']]; }, $c['socials']),
+        array_map(function ($x) { return [$x['textColor'], $x['bgColor'], $x['activeColor'], $x['iconColor']]; }, $c['tabs']),
+        $c['header'],
+    ];
+    foreach ($c['layout']['pageStyles'] as $st) $parts[] = [$st['bg'], $st['text']];
+    foreach ($c['layout']['pages'] as $blocks) foreach ($blocks as $b) $parts[] = $b['colors'];
+    return strtolower(json_encode($parts));
+}
+function primoraFillVariantDefaults($v, $mode) {
+    $light = $mode === 'light';
+    $pageBg = $light ? '#fff7ed' : '#080d19';
+    $pageText = $light ? '#1c1917' : '#ffffff';
+    $cardBg = $light ? '#ffffff' : '#101827';
+    $border = $light ? '#fed7aa' : '#2a3650';
+    $accent = $light ? '#9a3412' : '#ffd700';
+    $icon = $light ? '#0f766e' : '#00f5d4';
+    foreach (['order', 'history', 'deposit', 'more'] as $page) {
+        if (empty($v['layout']['pageStyles'][$page]['bg'])) $v['layout']['pageStyles'][$page]['bg'] = $pageBg;
+        if (empty($v['layout']['pageStyles'][$page]['text'])) $v['layout']['pageStyles'][$page]['text'] = $pageText;
+        foreach ($v['layout']['pages'][$page] as $i => $b) {
+            if (empty($b['colors']['text'])) {
+                $v['layout']['pages'][$page][$i]['colors']['text'] =
+                    primoraIsLightHex($b['colors']['bg'] ?: $cardBg) ? '#1c1917' : '#ffffff';
+            }
+            if (empty($b['colors']['bg']) && !in_array($b['type'], ['header', 'text', 'spacer', 'divider'], true)) {
+                $v['layout']['pages'][$page][$i]['colors']['bg'] = $cardBg;
+            }
+            if (empty($b['colors']['border']) && !in_array($b['type'], ['header', 'text', 'spacer', 'divider'], true)) {
+                $v['layout']['pages'][$page][$i]['colors']['border'] = $border;
+            }
+            if (empty($b['colors']['accent'])) $v['layout']['pages'][$page][$i]['colors']['accent'] = $accent;
+            if (empty($b['colors']['icon'])) $v['layout']['pages'][$page][$i]['colors']['icon'] = $icon;
+        }
+    }
+    foreach ($v['socials'] as $i => $x) {
+        if (empty($x['bgColor'])) $v['socials'][$i]['bgColor'] = $light ? '#ffffff' : '#101827';
+        if (empty($x['textColor'])) {
+            $v['socials'][$i]['textColor'] = primoraIsLightHex($v['socials'][$i]['bgColor']) ? '#1c1917' : '#ffffff';
+        }
+    }
+    foreach ($v['tabs'] as $i => $t) {
+        if (empty($t['bgColor'])) $v['tabs'][$i]['bgColor'] = $light ? '#ffffff' : '#0d1526';
+        if (empty($t['textColor'])) {
+            $v['tabs'][$i]['textColor'] = primoraIsLightHex($v['tabs'][$i]['bgColor']) ? '#57534e' : '#94a3b8';
+        }
+        if (empty($t['activeColor'])) $v['tabs'][$i]['activeColor'] = $light ? '#9a3412' : '#ffd700';
+        if (empty($t['iconColor'])) $v['tabs'][$i]['iconColor'] = $icon;
+    }
+    if (empty($v['header']['name']['color'])) $v['header']['name']['color'] = $pageText;
+    if (empty($v['header']['balance']['color'])) $v['header']['balance']['color'] = $light ? '#57534e' : '#94a3b8';
+    if (empty($v['header']['notifications']['color'])) $v['header']['notifications']['color'] = $pageText;
+    if (empty($v['header']['notifications']['bgColor'])) $v['header']['notifications']['bgColor'] = $cardBg;
+    if (empty($v['header']['search']['color'])) $v['header']['search']['color'] = $icon;
+    if (empty($v['header']['search']['bgColor'])) $v['header']['search']['bgColor'] = $cardBg;
+    return $v;
+}
+function primoraTransformVariantForMode($source, $sourceMode, $targetMode, $primary, $secondary) {
+    $c = $source;
+    unset($c['appearance'], $c['brandPrimaryColor'], $c['brandSecondaryColor']);
+    if ($sourceMode !== $targetMode) {
+        foreach (['order', 'history', 'deposit', 'more'] as $page) {
+            $st = &$c['layout']['pageStyles'][$page];
+            $st['bg'] = primoraSurfaceForMode($st['bg'], $targetMode, 'page');
+            $st['text'] = primoraForegroundForMode($st['text'],
+                $st['bg'] ?: ($targetMode === 'light' ? '#fff7ed' : '#080d19'), $targetMode);
+            foreach ($c['layout']['pages'][$page] as $i => $b) {
+                $bg = primoraSurfaceForMode($b['colors']['bg'], $targetMode, 'card');
+                $c['layout']['pages'][$page][$i]['colors']['bg'] = $bg;
+                $c['layout']['pages'][$page][$i]['colors']['border'] =
+                    primoraSurfaceForMode($b['colors']['border'], $targetMode, 'border');
+                $against = $bg ?: ($st['bg'] ?: ($targetMode === 'light' ? '#ffffff' : '#101827'));
+                $c['layout']['pages'][$page][$i]['colors']['text'] =
+                    primoraForegroundForMode($b['colors']['text'], $against, $targetMode);
+                $c['layout']['pages'][$page][$i]['colors']['accent'] =
+                    primoraForegroundForMode($b['colors']['accent'], $against, $targetMode, 3);
+                $c['layout']['pages'][$page][$i]['colors']['icon'] =
+                    primoraForegroundForMode($b['colors']['icon'], $against, $targetMode, 3);
+            }
+            unset($st);
+        }
+        $pageBg = $c['layout']['pageStyles']['order']['bg'] ?: ($targetMode === 'light' ? '#fff7ed' : '#080d19');
+        foreach ($c['socials'] as $i => $x) {
+            $bg = primoraSurfaceForMode($x['bgColor'], $targetMode, 'card');
+            $c['socials'][$i]['bgColor'] = $bg;
+            $c['socials'][$i]['textColor'] = primoraForegroundForMode($x['textColor'], $bg ?: $pageBg, $targetMode);
+            $c['socials'][$i]['iconColor'] = primoraForegroundForMode($x['iconColor'], $bg ?: $pageBg, $targetMode, 3);
+        }
+        foreach ($c['tabs'] as $i => $t) {
+            $bg = primoraSurfaceForMode($t['bgColor'], $targetMode, 'card');
+            $c['tabs'][$i]['bgColor'] = $bg;
+            $c['tabs'][$i]['textColor'] = primoraForegroundForMode($t['textColor'], $bg ?: $pageBg, $targetMode);
+            $c['tabs'][$i]['activeColor'] = primoraForegroundForMode($t['activeColor'], $bg ?: $pageBg, $targetMode, 3);
+            $c['tabs'][$i]['iconColor'] = primoraForegroundForMode($t['iconColor'], $bg ?: $pageBg, $targetMode, 3);
+        }
+        $h = &$c['header'];
+        $h['avatar']['bgColor'] = primoraSurfaceForMode($h['avatar']['bgColor'], $targetMode, 'card');
+        $h['avatar']['borderColor'] = primoraSurfaceForMode($h['avatar']['borderColor'], $targetMode, 'border');
+        $h['name']['color'] = primoraForegroundForMode($h['name']['color'], $pageBg, $targetMode);
+        $h['balance']['color'] = primoraForegroundForMode($h['balance']['color'], $pageBg, $targetMode);
+        $h['verified']['bgColor'] = primoraSurfaceForMode($h['verified']['bgColor'], $targetMode, 'card');
+        $h['verified']['color'] = primoraForegroundForMode($h['verified']['color'],
+            $h['verified']['bgColor'] ?: $pageBg, $targetMode, 3);
+        foreach (['notifications', 'search'] as $key) {
+            $h[$key]['bgColor'] = primoraSurfaceForMode($h[$key]['bgColor'], $targetMode, 'card');
+            $h[$key]['color'] = primoraForegroundForMode($h[$key]['color'],
+                $h[$key]['bgColor'] ?: $pageBg, $targetMode, 3);
+        }
+        $h['profileButtonStyle']['bgColor'] =
+            primoraSurfaceForMode($h['profileButtonStyle']['bgColor'], $targetMode, 'card');
+        $h['profileButtonStyle']['borderColor'] =
+            primoraSurfaceForMode($h['profileButtonStyle']['borderColor'], $targetMode, 'border');
+        $h['profileButtonStyle']['color'] = primoraForegroundForMode($h['profileButtonStyle']['color'],
+            $h['profileButtonStyle']['bgColor'] ?: $pageBg, $targetMode);
+        foreach ($h['customItems'] as $i => $x) {
+            $bg = primoraSurfaceForMode($x['bgColor'], $targetMode, 'card');
+            $h['customItems'][$i]['bgColor'] = $bg;
+            $h['customItems'][$i]['color'] = primoraForegroundForMode($x['color'], $bg ?: $pageBg, $targetMode, 3);
+        }
+        unset($h);
+    }
+    $c['brandPrimaryColor'] = $primary;
+    $c['brandSecondaryColor'] = $secondary;
+    return primoraFillVariantDefaults($c, $targetMode);
+}
 function normalizePrimoraCustomization($input) {
     if (is_string($input)) {
         $decoded = json_decode($input, true);
         $input = is_array($decoded) ? $decoded : [];
     }
     if (!is_array($input)) $input = [];
-    $core = primoraNormalizeCustomizationCore($input);
+    $coreIn = primoraNormalizeCustomizationCore($input);
     $appearanceIn = (isset($input['appearance']) && is_array($input['appearance'])) ? $input['appearance'] : [];
     $mode = is_scalar($appearanceIn['mode'] ?? null) ? strtolower(trim((string)$appearanceIn['mode'])) : 'system';
     if (!in_array($mode, ['system', 'dark', 'light'], true)) $mode = 'system';
-
-    // Legacy single theme: it becomes the variant matching its page
-    // background (published Sandstone is light), the other variant starts
-    // from defaults. Nothing intentional is overwritten.
-    $pageBg = $core['layout']['pageStyles']['order']['bg'] ?? '';
-    $legacyIsLight = primoraIsLightHex($pageBg);
-    $defaults = primoraNormalizeCustomizationCore([]);
-    $darkFallback = $legacyIsLight ? $defaults : $core;
-    $lightFallback = $legacyIsLight ? $core : $defaults;
-    $dark = primoraAppearanceVariant($appearanceIn['dark'] ?? null, $darkFallback, '#ffd700', '#00f5d4');
-    $light = primoraAppearanceVariant($appearanceIn['light'] ?? null, $lightFallback, '#b45309', '#0f766e');
-    // If only one variant was saved, keep legacy core in its matching slot.
-    if (empty($appearanceIn['dark']) && !$legacyIsLight) $dark = primoraAppearanceVariant($core, $core, $dark['brandPrimaryColor'], $dark['brandSecondaryColor']);
-    if (empty($appearanceIn['light']) && $legacyIsLight) $light = primoraAppearanceVariant($core, $core, $light['brandPrimaryColor'], $light['brandSecondaryColor']);
-
+    $has = function ($raw) { return is_array($raw) && !empty($raw); };
+    $darkRaw = $has($appearanceIn['dark'] ?? null)
+        ? primoraAppearanceVariant($appearanceIn['dark'], $coreIn, '#ffd700', '#00f5d4') : null;
+    $lightRaw = $has($appearanceIn['light'] ?? null)
+        ? primoraAppearanceVariant($appearanceIn['light'], $coreIn, '#b45309', '#0f766e') : null;
+    $coreMode = primoraIsLightHex($coreIn['layout']['pageStyles']['order']['bg'] ?? '') ? 'light' : 'dark';
+    if ($darkRaw && $lightRaw) {
+        $coreStruct = json_encode(primoraCanonicalStructure($coreIn));
+        $darkStruct = json_encode(primoraCanonicalStructure($darkRaw));
+        $lightStruct = json_encode(primoraCanonicalStructure($lightRaw));
+        $defaults = primoraCanonicalStructure(primoraNormalizeCustomizationCore([]));
+        $darkScore = primoraDiffCount(primoraCanonicalStructure($darkRaw), $defaults);
+        $lightScore = primoraDiffCount(primoraCanonicalStructure($lightRaw), $defaults);
+        if ($darkStruct === $lightStruct) {
+            if (($appearanceIn['canonicalMode'] ?? '') === 'light') {
+                $canonical = $lightRaw; $canonicalMode = 'light';
+            } elseif (($appearanceIn['canonicalMode'] ?? '') === 'dark') {
+                $canonical = $darkRaw; $canonicalMode = 'dark';
+            } else {
+                $coreColors = primoraColorFingerprint($coreIn);
+                if (primoraColorFingerprint($lightRaw) === $coreColors
+                    && primoraColorFingerprint($darkRaw) !== $coreColors) {
+                    $canonical = $lightRaw; $canonicalMode = 'light';
+                } else { $canonical = $darkRaw; $canonicalMode = 'dark'; }
+            }
+        } elseif ($darkStruct === $coreStruct && $lightStruct !== $coreStruct
+            && !($darkScore <= 3 && $lightScore > $darkScore + 3)) {
+            $canonical = $darkRaw; $canonicalMode = 'dark';
+        } elseif ($lightStruct === $coreStruct && $darkStruct !== $coreStruct
+            && !($lightScore <= 3 && $darkScore > $lightScore + 3)) {
+            $canonical = $lightRaw; $canonicalMode = 'light';
+        } elseif ($lightScore > $darkScore) { $canonical = $lightRaw; $canonicalMode = 'light'; }
+        else { $canonical = $darkRaw; $canonicalMode = 'dark'; }
+    } elseif ($darkRaw) { $canonical = $darkRaw; $canonicalMode = 'dark'; }
+    elseif ($lightRaw) { $canonical = $lightRaw; $canonicalMode = 'light'; }
+    else {
+        $canonical = $coreIn; $canonicalMode = $coreMode;
+        $canonical['brandPrimaryColor'] = $coreMode === 'light' ? '#b45309' : '#ffd700';
+        $canonical['brandSecondaryColor'] = $coreMode === 'light' ? '#0f766e' : '#00f5d4';
+    }
+    $primary = strtolower($canonical['brandPrimaryColor']);
+    $secondary = strtolower($canonical['brandSecondaryColor']);
+    $dark = primoraTransformVariantForMode($canonical, $canonicalMode, 'dark', $primary, $secondary);
+    $light = primoraTransformVariantForMode($canonical, $canonicalMode, 'light', $primary, $secondary);
+    $core = $canonicalMode === 'dark' ? $dark : $light;
+    unset($core['brandPrimaryColor'], $core['brandSecondaryColor']);
     $core['version'] = 3;
-    $core['appearance'] = ['mode' => $mode, 'dark' => $dark, 'light' => $light];
+    $core['appearance'] = ['mode' => $mode, 'canonicalMode' => $canonicalMode, 'dark' => $dark, 'light' => $light];
     return $core;
 }
 
