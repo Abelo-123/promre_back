@@ -387,4 +387,56 @@ check('core matching light canonical', $coreMatch['appearance']['canonicalMode']
     && $coreMatch['appearance']['light']['news']['mode'] === 'card');
 check('core match round trip', normalizePrimoraCustomization(json_encode($coreMatch)) === $coreMatch);
 
+
+// Every button editable/disableable + amount presets + text/photo blocks.
+$buttons = normalizePrimoraCustomization([
+    'profileButton' => ['visible' => false, 'label' => 'Top Up', 'action' => 'deposit',
+        'url' => '', 'icon' => 'wallet', 'imageUrl' => 'https://example.com/a.png'],
+    'depositPresets' => [
+        ['id' => 'a', 'amount' => 1000, 'label' => '1K', 'visible' => true],
+        ['id' => 'b', 'amount' => 100, 'label' => '', 'visible' => true],
+        ['id' => 'c', 'amount' => 250, 'label' => '', 'visible' => false],
+        ['id' => 'd', 'amount' => 500, 'label' => 'Half K', 'visible' => true],
+        ['id' => 'e', 'amount' => 999999, 'label' => 'x', 'visible' => true],
+    ],
+    'depositPresetStyle' => ['textColor' => '#111111', 'bgColor' => '#ffffff',
+        'activeBgColor' => '#ffd700', 'radius' => 12, 'font' => 14, 'padding' => 8],
+    'controls' => [
+        'placeOrder' => ['visible' => false, 'label' => 'Buy now', 'icon' => 'bolt',
+            'imageUrl' => 'javascript:bad', 'bgColor' => '#123456', 'radius' => 9],
+        'depositPayButton' => ['visible' => true, 'label' => 'Pay',
+            'imageUrl' => 'data:image/png;base64,iVBORw0KGgo='],
+        'notAButton' => ['visible' => false],
+    ],
+    'layout' => ['pages' => [
+        'order' => [['id' => 'ph1', 'type' => 'photo', 'label' => 'Promo', 'text' => 'Caption',
+            'url' => 'https://example.com', 'imageUrl' => 'https://example.com/p.jpg',
+            'visible' => true, 'width' => 100, 'height' => 200, 'align' => 'center']],
+        'more' => [['id' => 'tx1', 'type' => 'text', 'label' => 'Hello', 'text' => 'World', 'visible' => true]],
+    ]],
+]);
+check('add funds disabled preserved', $buttons['profileButton']['visible'] === false
+    && $buttons['profileButton']['imageUrl'] === 'https://example.com/a.png');
+check('presets order, disabled kept, oversize dropped',
+    array_column($buttons['depositPresets'], 'amount') === [1000, 100, 250, 500]
+    && $buttons['depositPresets'][2]['visible'] === false);
+check('preset style kept', $buttons['depositPresetStyle']['activeBgColor'] === '#ffd700'
+    && $buttons['depositPresetStyle']['radius'] === 12);
+check('control disabled + label kept, bad image rejected',
+    $buttons['controls']['placeOrder']['visible'] === false
+    && $buttons['controls']['placeOrder']['label'] === 'Buy now'
+    && $buttons['controls']['placeOrder']['imageUrl'] === '');
+check('control data photo accepted, unknown control dropped',
+    str_starts_with($buttons['controls']['depositPayButton']['imageUrl'], 'data:image/png')
+    && !isset($buttons['controls']['notAButton']));
+$photoBlock = null;
+foreach ($buttons['layout']['pages']['order'] as $b) if ($b['type'] === 'photo') $photoBlock = $b;
+check('photo block preserved', $photoBlock !== null
+    && $photoBlock['imageUrl'] === 'https://example.com/p.jpg' && $photoBlock['text'] === 'Caption');
+check('buttons canonical both modes',
+    $buttons['appearance']['light']['profileButton']['visible'] === false
+    && $buttons['appearance']['dark']['controls']['placeOrder']['visible'] === false
+    && array_column($buttons['appearance']['light']['depositPresets'], 'amount') === [1000, 100, 250, 500]);
+check('buttons round trip', normalizePrimoraCustomization(json_encode($buttons)) === $buttons);
+
 echo "All customization tests passed\n";
