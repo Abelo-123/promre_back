@@ -436,7 +436,10 @@ if (strpos($route, '/admin/broadcasts') === 0) {
                 'first_name' => $r['first_name'] ?? null,
                 'found_in_auth' => !empty($r['found_in_auth'])];
         }, $recipients), 0, 20);
+        $identity = primoraHbBotConfigured() ? primoraHbVerifyBotIdentity() : ['ok' => false, 'error_code' => 'bot_token_missing', 'error' => 'BOT_TOKEN env is not set; a real send would be blocked.'];
         hbJson(['success' => true, 'dry_run' => true, 'sent' => false, 'created' => false,
+            'bot_username' => $identity['bot_username'] ?? null,
+            'bot_identity_ok' => !empty($identity['ok']),
             'reseller_id' => $resellerId,
             'audience' => $fields['audience'],
             'audience_label' => primoraHbAudienceLabel($fields['audience']),
@@ -449,8 +452,7 @@ if (strpos($route, '/admin/broadcasts') === 0) {
             'scheduled_at_utc' => $fields['scheduled_at']
                 ? primoraHbFormatTimes($fields['scheduled_at'])['iso'] : null,
             'bot_configured' => primoraHbBotConfigured(),
-            'bot_blocker' => primoraHbBotConfigured() ? null
-                : 'BOT_TOKEN env is not set; a real send would be blocked (no fallback token).']);
+            'bot_blocker' => !empty($identity['ok']) ? null : ($identity['error'] ?? 'Bot token not verified.')]);
     }
 
     if (in_array($route, ['/admin/broadcasts/photo', '/admin/broadcasts/upload-photo'], true)) {
@@ -504,7 +506,7 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         $total = (int)$countStmt->fetchColumn();
         $stmt = $pdo->prepare(
             "SELECT b.*,
-                    (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'sent') AS sent_count,
+                    (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'sent' AND bm.telegram_message_id IS NOT NULL AND bm.telegram_message_id > 0) AS sent_count,
                     (SELECT COUNT(*) FROM broadcast_messages bm WHERE bm.broadcast_id = b.id AND bm.status = 'failed') AS failed_count
              FROM broadcasts b WHERE " . implode(' AND ', $where)
             . " ORDER BY b.id DESC LIMIT {$limit} OFFSET {$offset}"
@@ -632,7 +634,7 @@ if (strpos($route, '/admin/broadcasts') === 0) {
             $row['id'] = (int)$row['id'];
             $row['broadcast_id'] = (int)$row['broadcast_id'];
             $row['tg_id'] = (string)$row['tg_id'];
-            $row['delivered'] = ($row['status'] ?? '') === 'sent';
+            $row['delivered'] = ($row['status'] ?? '') === 'sent' && (int)($row['telegram_message_id'] ?? 0) > 0;
         }
         if (($requestData['format'] ?? '') === 'object' || isset($requestData['page'])) {
             $counts = primoraHbRefreshBroadcastCounts($pdo, (int)$m[1]);
@@ -663,7 +665,8 @@ if (strpos($route, '/admin/broadcasts') === 0) {
             hbError('Cancelled broadcast cannot be sent; create a new one', 409);
         }
         $send = primoraHbProcessBroadcast($pdo, (int)$m[1], $resellerId,
-            isset($requestData['batch_limit']) ? (int)$requestData['batch_limit'] : 500);
+            isset($requestData['batch_limit']) ? (int)$requestData['batch_limit'] : 500,
+            $m[2] === 'retry');
         hbJson(array_merge(['success' => !empty($send['ok']), 'broadcast_id' => (int)$m[1],
             'reseller_id' => $resellerId], $send),
             !empty($send['ok']) ? 200 : (int)($send['http'] ?? 500));
