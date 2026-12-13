@@ -427,7 +427,7 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         [$fields, $error, $code] = primoraHbValidateBroadcastInput($pdo, $requestData);
         if ($error) hbError($error, $code);
         try {
-            $recipients = primoraHbAudienceRecipients($pdo, $fields['audience'], $requestData);
+            $recipients = primoraHbAudienceRecipients($pdo, $fields['audience'], array_merge($requestData, ['target_tg_id' => $fields['target_tg_id'] ?? '', 'target_username' => $fields['target_username'] ?? '']));
         } catch (Throwable $e) {
             hbError('Failed to resolve audience', 500);
         }
@@ -524,7 +524,7 @@ if (strpos($route, '/admin/broadcasts') === 0) {
         [$fields, $error, $code] = primoraHbValidateBroadcastInput($pdo, $requestData);
         if ($error) hbError($error, $code);
         if (primoraHbBool($requestData['dry_run'] ?? false)) {
-            $recipients = primoraHbAudienceRecipients($pdo, $fields['audience'], $requestData);
+            $recipients = primoraHbAudienceRecipients($pdo, $fields['audience'], array_merge($requestData, ['target_tg_id' => $fields['target_tg_id'] ?? '', 'target_username' => $fields['target_username'] ?? '']));
             hbJson(['success' => true, 'dry_run' => true, 'sent' => false, 'created' => false,
                 'audience' => $fields['audience'], 'recipient_count' => count($recipients),
                 'bot_configured' => primoraHbBotConfigured(), 'reseller_id' => $resellerId]);
