@@ -64,6 +64,7 @@ function primoraLayoutCustomTypes() {
         'text' => ['Text', '', 'left', 0, 0, 0],
         'button' => ['Button', 'Button', 'center', 12, 12, 0],
         'banner' => ['Banner', 'Banner', 'center', 16, 16, 0],
+        'photo' => ['Photo', '', 'center', 0, 16, 0],
         'spacer' => ['Spacer', '', 'left', 0, 0, 24],
         'divider' => ['Divider', '', 'left', 0, 0, 0],
     ];
@@ -76,6 +77,7 @@ function primoraLayoutDefaultBlock($id, $type, $label, $visible, $align = 'left'
         'label' => $label,
         'text' => $text,
         'url' => '',
+        'imageUrl' => '',
         'visible' => $visible,
         'width' => 100,
         'height' => $height,
@@ -129,7 +131,7 @@ function primoraCustomizationCoreDefaults() {
         'socials' => $socials,
         'tabs' => $tabs,
         'news' => ['mode' => 'scrolling', 'label' => 'NEWS', 'text' => '', 'speed' => 18],
-        'profileButton' => ['visible' => true, 'label' => '+ ADD FUNDS', 'action' => 'deposit', 'url' => '', 'icon' => 'plus'],
+        'profileButton' => ['visible' => true, 'label' => '+ ADD FUNDS', 'action' => 'deposit', 'url' => '', 'icon' => 'plus', 'imageUrl' => ''],
         'header' => primoraHeaderDefaults(),
         'invite' => ['enabled' => true, 'label' => 'Invite Friends', 'rewardText' => ''],
         'shapes' => ['social' => 'circle', 'header' => 'circle', 'tab' => 'pill', 'button' => 'pill', 'card' => 'rounded'],
@@ -159,6 +161,9 @@ function primoraCustomizationCoreDefaults() {
         'filterActiveBg' => '',
         'filterActiveText' => '',
         ],
+        'controls' => primoraDefaultControls(),
+        'depositPresets' => primoraDefaultDepositPresets(),
+        'depositPresetStyle' => primoraNormalizeDepositPresetStyle(null),
         'features' => [
             'verifyPhone' => true, 'search' => true, 'notifications' => true,
             'categories' => true, 'topServices' => true, 'historyFilters' => true,
@@ -289,6 +294,86 @@ function primoraNormalizeHeader($input) {
     ];
 }
 
+
+function primoraCleanImageUrl($value) {
+    if (!is_scalar($value)) return '';
+    $s = trim((string)$value);
+    if (preg_match('#^https://[^\s"\'<>]+$#i', $s)) return substr($s, 0, 500);
+    if (strlen($s) <= 450000 && preg_match('#^data:image/(png|jpeg|webp);base64,[a-z0-9+/=]+$#i', $s)) return $s;
+    return '';
+}
+function primoraControlIds() {
+    return ['verifyButton','categoryPicker','servicePicker','placeOrder','topServicesButton','historyFilterAll','historyFilterPending','historyFilterProcessing','historyFilterCompleted','historyFilterPartial','historyFilterCancelled','historySearchButton','historyRefreshButton','historyCancelButton','historyCopyButton','historyPlaceOrderButton','depositAmountInput','depositPayButton','depositOpenCheckoutButton','depositCheckAgainButton','depositDoneButton','userIdCopyButton','inviteCopyButton','referralApplyButton','referralRefreshButton','referralWithdrawButton','promoteButton','contactTelegramButton','contactPhoneButton','contactSupportButton','termsButton','withdrawButton','settingsButton','languageButton','logoutButton'];
+}
+function primoraDefaultControls() {
+    $out = [];
+    foreach (primoraControlIds() as $id) {
+        $out[$id] = ['visible' => true, 'label' => '', 'icon' => '', 'imageUrl' => '',
+            'textColor' => '', 'bgColor' => '', 'borderColor' => '',
+            'radius' => 0, 'font' => 0, 'padding' => 0];
+    }
+    return $out;
+}
+function primoraNormalizeControls($input) {
+    $out = primoraDefaultControls();
+    if (!is_array($input)) return $out;
+    foreach (primoraControlIds() as $id) {
+        $x = (isset($input[$id]) && is_array($input[$id])) ? $input[$id] : null;
+        if (!$x) continue;
+        $out[$id] = [
+            'visible' => array_key_exists('visible', $x) ? primoraCleanBool($x['visible'], true) : true,
+            'label' => primoraCleanLabel($x['label'] ?? null, '', 60),
+            'icon' => primoraCleanLabel($x['icon'] ?? null, '', 24),
+            'imageUrl' => primoraCleanImageUrl($x['imageUrl'] ?? ''),
+            'textColor' => primoraCleanColor($x['textColor'] ?? ''),
+            'bgColor' => primoraCleanColor($x['bgColor'] ?? ''),
+            'borderColor' => primoraCleanColor($x['borderColor'] ?? ''),
+            'radius' => primoraClampInt($x['radius'] ?? null, 0, 0, 64),
+            'font' => primoraClampInt($x['font'] ?? null, 0, 0, 32),
+            'padding' => primoraClampInt($x['padding'] ?? null, 0, 0, 40),
+        ];
+    }
+    return $out;
+}
+function primoraDefaultDepositPresets() {
+    $out = [];
+    foreach ([10, 100, 1000, 10000] as $amount) {
+        $out[] = ['id' => 'preset-' . $amount, 'amount' => $amount, 'label' => '', 'visible' => true];
+    }
+    return $out;
+}
+function primoraNormalizeDepositPresets($input) {
+    if (!is_array($input)) return primoraDefaultDepositPresets();
+    $out = []; $seen = [];
+    foreach ($input as $x) {
+        if (!is_array($x) || count($out) >= 12) continue;
+        $amount = is_numeric($x['amount'] ?? null) ? (int)round((float)$x['amount']) : 0;
+        if ($amount < 1 || $amount > 100000) continue;
+        $id = is_scalar($x['id'] ?? null) ? substr(trim((string)$x['id']), 0, 48) : '';
+        if (!preg_match('/^[A-Za-z0-9_-]+$/', $id)) $id = 'preset-' . $amount;
+        if (isset($seen[$id])) $id = $id . '-' . (count($out) + 1);
+        $seen[$id] = true;
+        $out[] = ['id' => $id, 'amount' => $amount,
+            'label' => primoraCleanLabel($x['label'] ?? null, '', 24),
+            'visible' => array_key_exists('visible', $x) ? primoraCleanBool($x['visible'], true) : true];
+    }
+    return $out;
+}
+function primoraNormalizeDepositPresetStyle($input) {
+    $x = is_array($input) ? $input : [];
+    return [
+        'textColor' => primoraCleanColor($x['textColor'] ?? ''),
+        'bgColor' => primoraCleanColor($x['bgColor'] ?? ''),
+        'borderColor' => primoraCleanColor($x['borderColor'] ?? ''),
+        'activeTextColor' => primoraCleanColor($x['activeTextColor'] ?? ''),
+        'activeBgColor' => primoraCleanColor($x['activeBgColor'] ?? ''),
+        'activeBorderColor' => primoraCleanColor($x['activeBorderColor'] ?? ''),
+        'radius' => primoraClampInt($x['radius'] ?? null, 0, 0, 64),
+        'font' => primoraClampInt($x['font'] ?? null, 0, 0, 32),
+        'padding' => primoraClampInt($x['padding'] ?? null, 0, 0, 40),
+    ];
+}
+
 function primoraCleanLabel($value, $fallback, $max = 40) {
     if (!is_scalar($value)) return $fallback;
     $v = trim((string)$value);
@@ -388,6 +473,7 @@ function primoraNormalizeLayoutBlock($item, $default, &$seenIds) {
             ? primoraCleanBlockText($item['text'], '', 1000, true)
             : $default['text'],
         'url' => primoraCleanUrl($item['url'] ?? ''),
+        'imageUrl' => primoraCleanImageUrl($item['imageUrl'] ?? ''),
         // Theme is always visible in both variants: it is how customers
         // switch Auto Telegram / Light / Black, so a stored false from an
         // old template must never hide it.
@@ -596,6 +682,7 @@ function primoraNormalizeCustomizationCore($input) {
             'action' => $action,
             'url' => primoraCleanUrl($input['profileButton']['url'] ?? ''),
             'icon' => $icon,
+            'imageUrl' => primoraCleanImageUrl($input['profileButton']['imageUrl'] ?? ''),
         ];
         if ($action === 'url' && $out['profileButton']['url'] === '') {
             $out['profileButton']['action'] = 'deposit';
@@ -620,6 +707,10 @@ function primoraNormalizeCustomizationCore($input) {
         $out['historyColors'][$historyColorKey] =
             primoraCleanColor($historyColorsIn[$historyColorKey] ?? '');
     }
+
+    $out['controls'] = primoraNormalizeControls($input['controls'] ?? null);
+    $out['depositPresets'] = primoraNormalizeDepositPresets($input['depositPresets'] ?? null);
+    $out['depositPresetStyle'] = primoraNormalizeDepositPresetStyle($input['depositPresetStyle'] ?? null);
 
     if (!empty($input['invite']) && is_array($input['invite'])) {
         $out['invite'] = [
@@ -746,7 +837,7 @@ function primoraCanonicalStructure($c) {
     foreach ($c['layout']['pages'] as $page => $blocks) {
         $pages[$page] = [];
         foreach ($blocks as $b) {
-            $pages[$page][] = [$b['id'], $b['type'], $b['label'], $b['text'], $b['url'], $b['action'] ?? '',
+            $pages[$page][] = [$b['id'], $b['type'], $b['label'], $b['text'], $b['url'], $b['action'] ?? '', $b['imageUrl'] ?? '',
                 $b['visible'], (string)$b['width'], $b['height'], $b['font'], $b['padding'], $b['margin'],
                 $b['radius'], $b['align']];
         }
@@ -759,6 +850,12 @@ function primoraCanonicalStructure($c) {
         'news' => $c['news'], 'profileButton' => $c['profileButton'], 'header' => $strip($c['header']),
         'invite' => $c['invite'], 'shapes' => $c['shapes'], 'historyTemplate' => $c['historyTemplate'],
         'features' => $c['features'],
+        'controls' => array_map(function ($x) {
+            return [$x['visible'], $x['label'], $x['icon'], $x['imageUrl'], $x['radius'], $x['font'], $x['padding']];
+        }, $c['controls'] ?? []),
+        'depositPresets' => $c['depositPresets'] ?? [],
+        'depositPresetStyle' => isset($c['depositPresetStyle'])
+            ? [$c['depositPresetStyle']['radius'], $c['depositPresetStyle']['font'], $c['depositPresetStyle']['padding']] : [],
         'layout' => ['orderCustomized' => !empty($c['layout']['orderCustomized']),
             'pageStyles' => $styles, 'pages' => $pages],
     ];
@@ -776,7 +873,7 @@ function primoraColorFingerprint($c) {
     $parts = [
         array_map(function ($x) { return [$x['textColor'], $x['iconColor'], $x['bgColor']]; }, $c['socials']),
         array_map(function ($x) { return [$x['textColor'], $x['bgColor'], $x['activeColor'], $x['iconColor']]; }, $c['tabs']),
-        $c['header'], $c['historyColors'] ?? [],
+        $c['header'], $c['historyColors'] ?? [], $c['controls'] ?? [], $c['depositPresetStyle'] ?? [],
     ];
     foreach ($c['layout']['pageStyles'] as $st) $parts[] = [$st['bg'], $st['text']];
     foreach ($c['layout']['pages'] as $blocks) foreach ($blocks as $b) $parts[] = $b['colors'];
@@ -798,10 +895,10 @@ function primoraFillVariantDefaults($v, $mode) {
                 $v['layout']['pages'][$page][$i]['colors']['text'] =
                     primoraIsLightHex($b['colors']['bg'] ?: $cardBg) ? '#1c1917' : '#ffffff';
             }
-            if (empty($b['colors']['bg']) && !in_array($b['type'], ['header', 'text', 'spacer', 'divider'], true)) {
+            if (empty($b['colors']['bg']) && !in_array($b['type'], ['header', 'text', 'photo', 'spacer', 'divider'], true)) {
                 $v['layout']['pages'][$page][$i]['colors']['bg'] = $cardBg;
             }
-            if (empty($b['colors']['border']) && !in_array($b['type'], ['header', 'text', 'spacer', 'divider'], true)) {
+            if (empty($b['colors']['border']) && !in_array($b['type'], ['header', 'text', 'photo', 'spacer', 'divider'], true)) {
                 $v['layout']['pages'][$page][$i]['colors']['border'] = $border;
             }
             if (empty($b['colors']['accent'])) $v['layout']['pages'][$page][$i]['colors']['accent'] = $accent;
@@ -894,6 +991,24 @@ function primoraTransformVariantForMode($source, $sourceMode, $targetMode, $prim
         }
         unset($h);
 
+        foreach (($c['controls'] ?? []) as $cid => $x) {
+            $c['controls'][$cid]['bgColor'] = primoraSurfaceForMode($x['bgColor'] ?? '', $targetMode, 'card');
+            $c['controls'][$cid]['borderColor'] = primoraSurfaceForMode($x['borderColor'] ?? '', $targetMode, 'border');
+            $c['controls'][$cid]['textColor'] = primoraForegroundForMode($x['textColor'] ?? '',
+                !empty($c['controls'][$cid]['bgColor']) ? $c['controls'][$cid]['bgColor'] : $pageBg, $targetMode);
+        }
+        if (!empty($c['depositPresetStyle']) && is_array($c['depositPresetStyle'])) {
+            $ps = &$c['depositPresetStyle'];
+            $ps['bgColor'] = primoraSurfaceForMode($ps['bgColor'] ?? '', $targetMode, 'card');
+            $ps['borderColor'] = primoraSurfaceForMode($ps['borderColor'] ?? '', $targetMode, 'border');
+            $ps['textColor'] = primoraForegroundForMode($ps['textColor'] ?? '',
+                !empty($ps['bgColor']) ? $ps['bgColor'] : $pageBg, $targetMode);
+            $ps['activeBgColor'] = primoraSurfaceForMode($ps['activeBgColor'] ?? '', $targetMode, 'card');
+            $ps['activeBorderColor'] = primoraSurfaceForMode($ps['activeBorderColor'] ?? '', $targetMode, 'border');
+            $ps['activeTextColor'] = primoraForegroundForMode($ps['activeTextColor'] ?? '',
+                !empty($ps['activeBgColor']) ? $ps['activeBgColor'] : $pageBg, $targetMode);
+            unset($ps);
+        }
         if (!empty($c['historyColors']) && is_array($c['historyColors'])) {
             $hc = &$c['historyColors'];
             foreach (['cardBg', 'headerBg', 'searchBg'] as $k) {
