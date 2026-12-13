@@ -742,37 +742,62 @@ function primoraHbPayingSql() {
                             ('cancelled', 'canceled', 'refunded', 'failed')))";
 }
 
+// Normalize every field name the admin picker / older clients may send.
+// Display masking (7790***335) must never be treated as the real ID: a
+// masked value is dropped and the username is used to resolve the user.
+function primoraHbSingleTargetInput($requestData) {
+    $pick = function ($keys) use ($requestData) {
+        foreach ($keys as $key) {
+            if (isset($requestData[$key]) && is_scalar($requestData[$key])) {
+                $value = trim((string)$requestData[$key]);
+                if ($value !== '') return $value;
+            }
+        }
+        return '';
+    };
+    $tgId = $pick(['target_tg_id', 'recipient_tg_id', 'tg_id', 'recipient_id', 'user_id']);
+    $username = $pick(['target_username', 'recipient_username', 'username']);
+    if ($tgId !== '' && $tgId[0] === '@') {
+        if ($username === '') $username = $tgId;
+        $tgId = '';
+    }
+    $tgId = preg_replace('/[\s-]/', '', $tgId);
+    if (!preg_match('/^\d{3,20}$/', $tgId)) $tgId = '';
+    $username = ltrim($username, '@');
+    if (!preg_match('/^[A-Za-z0-9_]{3,64}$/', $username)) $username = '';
+    return [$tgId, $username];
+}
+
 function primoraHbResolveSingle($pdo, $requestData) {
-    $tgId = trim((string)($requestData['target_tg_id'] ?? $requestData['tg_id'] ?? $requestData['user_id'] ?? ''));
-    $username = ltrim(trim((string)($requestData['target_username'] ?? $requestData['username'] ?? '')), '@');
+    [$tgId, $username] = primoraHbSingleTargetInput($requestData);
     $row = null;
     try {
-        if ($tgId !== '' && preg_match('/^\d{3,20}$/', $tgId)) {
-            $stmt = $pdo->prepare('SELECT tg_id, username, first_name, last_name FROM auth WHERE tg_id = ? LIMIT 1');
+        if ($tgId !== '') {
+            $stmt = $pdo->prepare('SELECT tg_id, username, first_name, last_name FROM auth WHERE CAST(tg_id AS CHAR) = ? LIMIT 1');
             $stmt->execute([$tgId]);
             $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
-            if (!$row) {
-                // Explicit numeric tg_id is allowed even if not a registered
-                // customer yet (admin-authenticated route); username is not.
-                return ['tg_id' => $tgId, 'username' => $username ?: null,
-                    'first_name' => primoraHbCleanText($requestData['first_name'] ?? '', 128) ?: null,
-                    'found_in_auth' => false];
-            }
-        } elseif ($username !== '') {
+        }
+        if (!$row && $username !== '') {
             $stmt = $pdo->prepare(
                 "SELECT tg_id, username, first_name, last_name FROM auth
                  WHERE LOWER(REPLACE(COALESCE(username, ''), '@', '')) = LOWER(?) LIMIT 1"
             );
             $stmt->execute([$username]);
             $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
-            if (!$row) return null;
-        } else {
-            return null;
+        }
+        if (!$row) {
+            if ($tgId === '') return null;
+            // Explicit numeric tg_id is allowed even if not a registered
+            // customer yet (admin-authenticated route); username is not.
+            return ['tg_id' => $tgId, 'username' => $username ?: null,
+                'first_name' => primoraHbCleanText($requestData['first_name'] ?? '', 128) ?: null,
+                'found_in_auth' => false];
         }
     } catch (Throwable $e) {
         return null;
     }
     $row['tg_id'] = (string)$row['tg_id'];
+    if (!empty($row['username'])) $row['username'] = ltrim((string)$row['username'], '@');
     $row['found_in_auth'] = true;
     return $row;
 }
@@ -1181,7 +1206,7 @@ function primoraHbValidateBroadcastInput($pdo, $requestData) {
     if ($audience === 'single') {
         $single = primoraHbResolveSingle($pdo, $requestData);
         if (!$single) {
-            return [null, 'Single person audience needs a valid target_tg_id or an existing target_username', 422];
+            return [null, 'Pick a person for the Single person broadcast. That user was not found, please search and pick them again.', 422];
         }
         $targetTgId = (string)$single['tg_id'];
         $targetUsername = $single['username'] ?? null;
