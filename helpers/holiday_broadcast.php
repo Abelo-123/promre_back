@@ -16,8 +16,8 @@
 // the broadcast is kept as 'blocked' so it can be retried later. Dry-run
 // and audience preview never send and never write a broadcast row.
 //
-// Discount: holiday discount_percent is percent of the profit portion
-// only (see calculatePrimoraPrice); it can never push price below base.
+// Discount: holiday discount_percent is real percent off the gross customer price,
+// capped at profit (see calculatePrimoraPrice); it can never push price below base.
 
 function primoraHbEnv($key, $default = '') {
     $val = getenv($key);
@@ -224,10 +224,11 @@ function primoraHbBannerText($holiday) {
     if ($custom !== '') return $custom;
     $name = trim((string)($holiday['name'] ?? ''));
     if ($name === '') return '';
-    $discount = (float)($holiday['discount_percent'] ?? 0);
+    $discount = isset($holiday['effective_discount_percent'])
+        ? (float)$holiday['effective_discount_percent']
+        : (float)($holiday['discount_percent'] ?? 0);
     if ($discount > 0) {
-        return $name . ' — ' . primoraHbDiscountLabel($discount)
-            . ' (discount from profit only)';
+        return $name . ' — ' . primoraHbDiscountLabel($discount);
     }
     return $name;
 }
@@ -235,7 +236,7 @@ function primoraHbBannerText($holiday) {
 // 23 px cards: Ethiopian / Christian / Muslim / International / Shopping.
 // month_day = fixed yearly date; date = next known/approx date for movable
 // feasts (approx=1, moon-sighting / calendar dependent). Discounts are
-// editable defaults, percent of profit only.
+// editable defaults, real percent off gross customer price, capped at profit.
 function primoraHbHolidayPresets() {
     return [
         ['slug' => 'enkutatash', 'name' => 'Enkutatash (Ethiopian New Year)', 'emoji' => '🌼', 'category' => 'ethiopian', 'tags' => ['ethiopian'], 'month_day' => '09-11', 'discount_percent' => 20, 'quote' => 'Happy Ethiopian New Year! Fresh year, fresh prices.'],
@@ -590,7 +591,7 @@ function primoraHbSeedPresets($pdo, $resellerId) {
     return ['added' => $added, 'updated' => $updated, 'total_presets' => count(primoraHbHolidayPresets())];
 }
 
-function primoraHbShapeHoliday($row) {
+function primoraHbShapeHoliday($row, $profitPercent = null) {
     if (!is_array($row)) return null;
     $start = primoraHbFormatTimes($row['start_date'] ?? null);
     $end = primoraHbFormatTimes($row['end_date'] ?? null);
@@ -598,6 +599,12 @@ function primoraHbShapeHoliday($row) {
     $tags = array_values(array_filter(array_map('trim', explode(',', (string)($row['tags'] ?? '')))));
     if (!$tags && !empty($row['category'])) $tags = [(string)$row['category']];
     $discount = max(0.0, min(100.0, (float)($row['discount_percent'] ?? 0)));
+    $hasProfit = $profitPercent !== null && is_numeric($profitPercent);
+    $maxDiscount = $hasProfit && function_exists('primoraMaxCustomerDiscountPercent')
+        ? primoraMaxCustomerDiscountPercent((float)$profitPercent) : null;
+    $effectiveDiscount = $maxDiscount !== null ? min($discount, $maxDiscount) : $discount;
+    $bannerRow = $row;
+    $bannerRow['effective_discount_percent'] = $effectiveDiscount;
     $now = primoraHbNowUtc();
     // Legacy active rows (activated before activated_at existed) are
     // authoritative until deactivated, whatever their old preset dates say.
@@ -624,7 +631,10 @@ function primoraHbShapeHoliday($row) {
         'name' => (string)$row['name'],
         'emoji' => $row['emoji'] ?? null,
         'discount_percent' => $discount,
-        'discount_label' => primoraHbDiscountLabel($discount) . ' (of profit only)',
+        'effective_discount_percent' => $effectiveDiscount,
+        'max_discount_percent' => $maxDiscount,
+        'discount_capped' => $effectiveDiscount < $discount - 0.000000001,
+        'discount_label' => primoraHbDiscountLabel($effectiveDiscount),
         'status' => (string)($row['status'] ?? 'inactive'),
         'is_active' => (($row['status'] ?? '') === 'active' && $inWindow),
         'start_date' => $start['eat'],
@@ -644,7 +654,7 @@ function primoraHbShapeHoliday($row) {
         'description' => $row['description'] ?? null,
         'quote' => $row['quote'] ?? ($row['description'] ?? null),
         'marquee_text' => $row['marquee_text'] ?? null,
-        'banner_text' => primoraHbBannerText($row),
+        'banner_text' => primoraHbBannerText($bannerRow),
         'notification_message' => $row['notification_message'] ?? null,
         'notify_broadcast' => (int)($row['notify_broadcast'] ?? 0),
         'audience' => (string)($row['audience'] ?? 'all'),
@@ -658,6 +668,21 @@ function primoraHbShapeHoliday($row) {
         'created_at' => $row['created_at'] ?? null,
         'updated_at' => $row['updated_at'] ?? null,
     ];
+}
+
+function primoraHbCurrentProfitPercent($pdo) {
+    try {
+        $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('profit_percent','rate_multiplier','min_rate_multiplier')");
+        $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+        if (isset($rows['profit_percent']) && is_numeric($rows['profit_percent'])) {
+            return max(0.0, min(1000.0, (float)$rows['profit_percent']));
+        }
+        if (function_exists('resolvePrimoraMultipliers')) {
+            $mult = resolvePrimoraMultipliers($rows['rate_multiplier'] ?? null, $rows['min_rate_multiplier'] ?? null);
+            return (float)($mult['profit_percent'] ?? 0);
+        }
+    } catch (Throwable $e) {}
+    return null;
 }
 
 // Active holiday in its window for a reseller. Works before the schema
@@ -691,7 +716,7 @@ function primoraHbActiveHoliday($pdo, $resellerId = null) {
             $stmt->execute([$now, $now]);
         }
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        return $row ? primoraHbShapeHoliday($row) : null;
+        return $row ? primoraHbShapeHoliday($row, primoraHbCurrentProfitPercent($pdo)) : null;
     } catch (Throwable $e) {
         return null;
     }
@@ -1497,9 +1522,11 @@ function primoraHbActivateHoliday($pdo, $holidayId, $resellerId, $options = []) 
             $notification['status'] = 'blocked';
         }
     }
-    return ['ok' => true, 'holiday' => primoraHbShapeHoliday($holiday),
+    $shapedHoliday = ($active && (int)($active['id'] ?? 0) === (int)($holiday['id'] ?? 0))
+        ? $active : primoraHbShapeHoliday($holiday, primoraHbCurrentProfitPercent($pdo));
+    return ['ok' => true, 'holiday' => $shapedHoliday,
         'active_holiday' => $active, 'notification' => $notification,
-        'banner_text' => primoraHbBannerText($holiday)];
+        'banner_text' => $shapedHoliday['banner_text'] ?? primoraHbBannerText($shapedHoliday)];
 }
 
 function primoraHbDeactivateHoliday($pdo, $holidayId, $resellerId) {
