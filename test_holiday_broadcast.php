@@ -60,17 +60,23 @@ checkHb('empty date', primoraHbParseDateTime('') === null);
 
 // Banner propagation text (what /app/settings puts in marquee/NEWS).
 $banner = primoraHbBannerText(['name' => 'New Year Global Sale 🎆', 'discount_percent' => 50]);
-checkHb('banner name + discount + profit-only',
+checkHb('banner name + real discount',
     strpos($banner, 'New Year Global Sale') === 0
     && strpos($banner, '50% OFF') !== false
-    && strpos($banner, 'profit only') !== false);
+    && strpos($banner, 'profit only') === false);
+$cappedBanner = primoraHbBannerText(['name' => 'Sale', 'discount_percent' => 50, 'effective_discount_percent' => 16.67]);
+checkHb('banner capped effective discount', strpos($cappedBanner, '16.67% OFF') !== false);
 checkHb('banner custom marquee wins',
     primoraHbBannerText(['name' => 'X', 'discount_percent' => 10, 'marquee_text' => 'Custom sale']) === 'Custom sale');
 checkHb('banner empty when no holiday', primoraHbBannerText(['name' => '']) === '');
 
-// Discount is percent of profit only, floor at base cost.
-$price = calculatePrimoraPrice(220, 100, 50); // base 220, profit 220, 50% of profit off
-checkHb('holiday discount from profit only', abs($price['customer_price'] - 330) < 0.000001);
+// Discount is real percent off gross, capped at profit, floor base cost.
+$price = calculatePrimoraPrice(220, 100, 50); // base 220, gross 440, 50% off gross
+checkHb('holiday discount real percent off gross', abs($price['customer_price'] - 220) < 0.000001);
+checkHb('holiday discount profit zero at cap', abs($price['profit_after_discount']) < 0.000001);
+$price20 = calculatePrimoraPrice(5, 20, 50); // gross 6, capped final base 5
+checkHb('holiday discount capped by low profit', abs($price20['customer_price'] - 5) < 0.000001
+    && abs($price20['effective_discount_percent'] - 16.6666666667) < 0.000001);
 $floor = calculatePrimoraPrice(220, 100, 100);
 checkHb('discount floor is base cost', abs($floor['customer_price'] - 220) < 0.000001);
 
