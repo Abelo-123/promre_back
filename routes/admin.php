@@ -395,6 +395,8 @@ function joadminResellerSettings($pdo) {
     $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
     $mult = resolvePrimoraMultipliers($rows['rate_multiplier'] ?? null, $rows['min_rate_multiplier'] ?? null);
     $profit = isset($rows['profit_percent']) && is_numeric($rows['profit_percent']) ? (float)$rows['profit_percent'] : $mult['profit_percent'];
+    $storedDiscount = isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0;
+    $requestedDiscount = function_exists('primoraHbEffectiveDiscount') ? primoraHbEffectiveDiscount($pdo, $storedDiscount, $resellerId) : $storedDiscount;
     $scoped = primoraScopedSettingsFromRows($rows, $resellerId);
     $brandPrimary = normalizeBrandColor($scoped['brand_primary_color'] ?? '#ffd700', '#ffd700');
     $brandSecondary = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
@@ -405,7 +407,10 @@ function joadminResellerSettings($pdo) {
         'reseller_name' => $identity['reseller_name'],
         'total_deposit' => (float)($rows['total_deposit'] ?? 0),
         'profit_percent' => $profit,
-        'discount_percent' => isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0,
+        'discount_percent' => $requestedDiscount,
+        'effective_discount_percent' => primoraEffectiveCustomerDiscountPercent($profit, $requestedDiscount),
+        'max_discount_percent' => primoraMaxCustomerDiscountPercent($profit),
+        'discount_label' => 'Discount % off customer price',
         'base_cost_multiplier' => $mult['base_cost_multiplier'],
         'sell_multiplier' => $mult['sell_multiplier'],
         'brand_primary_color' => $brandPrimary,
@@ -695,8 +700,11 @@ if ($route === '/admin/settings' && $method === 'GET') {
         $settings['profit_percent'] = (string)$mult['profit_percent'];
         $settings['admin_margin_percent'] = (string)$mult['admin_margin_percent'];
         $settings['profit_label'] = 'Profit %';
-        $settings['discount_label'] = 'Discount % (of profit only)';
+        $settings['discount_label'] = 'Discount % off customer price';
         if (!isset($settings['discount_percent'])) $settings['discount_percent'] = '0';
+        $settings['max_discount_percent'] = (string)primoraMaxCustomerDiscountPercent((float)$settings['profit_percent']);
+        $settings['effective_discount_percent'] = (string)primoraEffectiveCustomerDiscountPercent((float)$settings['profit_percent'], (float)$settings['discount_percent']);
+        $settings['discount_capped'] = (float)$settings['effective_discount_percent'] < (float)$settings['discount_percent'] - 0.000000001;
         if (!isset($settings['holiday_name'])) $settings['holiday_name'] = '';
         if (!isset($settings['maintenance_mode'])) $settings['maintenance_mode'] = '0';
         if (!isset($settings['user_can_order'])) $settings['user_can_order'] = '1';
@@ -923,7 +931,10 @@ if ($route === '/admin/reseller/status' && $method === 'GET') {
             'profit_percent' => $mult['profit_percent'],
             'admin_margin_percent' => $mult['admin_margin_percent'],
             'profit_label' => 'Profit %',
-            'discount_label' => 'Discount % (of profit only)'
+            'discount_percent' => isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0,
+            'effective_discount_percent' => primoraEffectiveCustomerDiscountPercent($mult['profit_percent'], isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0),
+            'max_discount_percent' => primoraMaxCustomerDiscountPercent($mult['profit_percent']),
+            'discount_label' => 'Discount % off customer price'
         ]);
 
         exit;

@@ -45,7 +45,7 @@ function hbHolidayInput($requestData, $existing = null) {
     if ($name === '') return [null, 'Holiday name is required'];
     $discountRaw = $get('discount_percent', 0);
     if (!is_numeric($discountRaw) || (float)$discountRaw < 0 || (float)$discountRaw > 100) {
-        return [null, 'Discount percent must be between 0 and 100 (percent of profit only)'];
+        return [null, 'Discount percent must be between 0 and 100 (real percent off gross customer price, capped at profit)'];
     }
     $category = strtolower(primoraHbCleanText($get('category', 'custom'), 32));
     if (!in_array($category, ['ethiopian', 'international', 'muslim', 'christian', 'shopping', 'custom'], true)) {
@@ -161,7 +161,7 @@ if (strpos($route, '/admin/holidays') === 0) {
                 'reseller_id' => $resellerId,
                 'categories' => ['all', 'shopping', 'international', 'ethiopian', 'muslim', 'christian', 'custom'],
                 'bot_configured' => primoraHbBotConfigured(),
-                'discount_label' => 'Discount % (of profit only)']);
+                'discount_label' => 'Discount % off customer price']);
         } catch (Throwable $e) {
             error_log('[holidays] list: ' . $e->getMessage());
             hbError('Failed to load holidays', 500);
@@ -191,7 +191,10 @@ if (strpos($route, '/admin/holidays') === 0) {
             'holiday' => $active, 'reseller_id' => $resellerId,
             'banner_text' => $active['banner_text'] ?? '',
             'discount_percent' => $active['discount_percent'] ?? 0,
-            'discount_label' => 'Discount % (of profit only)']);
+            'effective_discount_percent' => $active['effective_discount_percent'] ?? ($active['discount_percent'] ?? 0),
+            'max_discount_percent' => $active['max_discount_percent'] ?? null,
+            'discount_capped' => $active['discount_capped'] ?? false,
+            'discount_label' => 'Discount % off customer price']);
     }
 
     if ($route === '/admin/holidays' && $method === 'POST') {

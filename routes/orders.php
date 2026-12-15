@@ -188,7 +188,7 @@ if ($route === '/orders/place') {
         $profitPercent = $mult['profit_percent'];
         // Active holiday (this reseller, inside its window) wins; a stale
         // holiday discount in settings never applies after deactivation.
-        // Discount is percent of profit only (calculatePrimoraPrice).
+        // Discount is real percent off gross customer price, capped at profit (calculatePrimoraPrice).
         try {
             $discountPercent = primoraHbEffectiveDiscount($pdo, $discountPercent, primoraHbResellerId());
         } catch (Throwable $e) {}
@@ -245,7 +245,7 @@ if ($route === '/orders/place') {
         }
 
         // Calculate cost: base cost is deducted from reseller balance;
-        // customer price adds profit percent, discount capped at profit.
+        // customer price adds profit percent, real discount off gross capped at profit.
         $unitRateUsd = (float)$serviceData['rate'];
         $baseResellerRateEtb = $unitRateUsd * $resellerMultiplier;
         $effectiveProfitPercent = $profitPercent;
@@ -265,7 +265,7 @@ if ($route === '/orders/place') {
         $subtotalEtb = $pricing['gross_customer_price'];
         $discountAmountEtb = $pricing['discount_amount'];
 
-        // Total charge to customer (discount only from profit, floor base cost).
+        // Total charge to customer (real percent off gross, capped at profit, floor base cost).
         // total_deposit is NOT increased here: customer payment was already
         // counted once when the customer deposited, so no double credit.
         $totalCostEtb = max(0.01, (float)number_format($pricing['customer_price'], 4, '.', ''));

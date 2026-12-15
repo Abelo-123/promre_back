@@ -121,7 +121,7 @@ if ($route === '/app/settings') {
         $settings['profitPercent'] = $mult['profit_percent'];
         $settings['profit_percent'] = $mult['profit_percent'];
         $settings['profitLabel'] = 'Profit %';
-        $settings['discountLabel'] = 'Discount % (of profit only)';
+        $settings['discountLabel'] = 'Discount % off customer price';
         $settings['sellMultiplier'] = $mult['rate_multiplier'];
         $settings['baseCostMultiplier'] = $mult['base_cost_multiplier'];
         $settings['resellerMultiplier'] = $mult['min_rate_multiplier'];
@@ -158,6 +158,12 @@ if ($route === '/app/settings') {
             $manualDiscount = (float)($settings['discountPercent'] ?? 0);
             $settings['discountPercent'] = primoraHbEffectiveDiscount($pdo, $manualDiscount, $resellerId);
             $settings['discount_percent'] = $settings['discountPercent'];
+            $settings['maxDiscountPercent'] = primoraMaxCustomerDiscountPercent($settings['profitPercent']);
+            $settings['max_discount_percent'] = $settings['maxDiscountPercent'];
+            $settings['effectiveDiscountPercent'] = primoraEffectiveCustomerDiscountPercent($settings['profitPercent'], $settings['discountPercent']);
+            $settings['effective_discount_percent'] = $settings['effectiveDiscountPercent'];
+            $settings['discountCapped'] = $settings['effectiveDiscountPercent'] < $settings['discountPercent'] - 0.000000001;
+            $settings['discount_capped'] = $settings['discountCapped'];
             $holidayPromoOn = ($settings['customization']['features']['holidayPromo'] ?? true) !== false;
             if ($activeHoliday && $holidayPromoOn) {
                 $banner = $activeHoliday['banner_text'];

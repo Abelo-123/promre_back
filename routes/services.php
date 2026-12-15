@@ -380,7 +380,7 @@ if ($route === '/services') {
                     $effectiveProfitPercent = (((1 + $profitPercent / 100) * (1 + $custom['profit_margin'] / 100)) - 1) * 100;
                 }
             }
-            // Customer ETB rate: base + profit percent, discount from profit only.
+            // Customer ETB rate: base + profit percent, real percent off gross, capped at profit.
             $finalRate = calculatePrimoraPrice($baseRate, $effectiveProfitPercent, $discountPercent)['customer_price'];
             
             $processed[] = [
