@@ -420,6 +420,17 @@ function joadminResellerSettings($pdo) {
         'theme' => $summary,
     ];
 }
+function joadminNormalizeWithdrawalStatus($status) {
+    $v = strtolower(trim((string)($status ?? '')));
+    $v = str_replace([' ', '-'], '_', $v);
+    if (in_array($v, ['pending','requested','waiting','processing','in_progress','new'], true)) return 'pending';
+    if (in_array($v, ['sent','paid','done','completed','complete','success','successful','approved'], true)) return 'sent';
+    if (in_array($v, ['declined','rejected','failed','cancelled','canceled','refunded'], true)) return 'declined';
+    return $v !== '' ? $v : 'unknown';
+}
+function joadminIsPendingWithdrawal($w) {
+    return joadminNormalizeWithdrawalStatus($w['status'] ?? null) === 'pending';
+}
 function joadminShapeAdminWithdrawal($w) {
     unset($w['chapa_response']);
     $w['id'] = (int)$w['id'];
@@ -428,6 +439,8 @@ function joadminShapeAdminWithdrawal($w) {
     $w['method'] = $w['bank_name'] ?? null;
     $w['customer_name'] = $w['account_name'] ?? null;
     $w['date'] = $w['created_at'] ?? null;
+    $w['raw_status'] = $w['status'] ?? null;
+    $w['status'] = joadminNormalizeWithdrawalStatus($w['status'] ?? null);
     $w['type'] = 'reseller';
     return $w;
 }
@@ -439,17 +452,28 @@ function joadminShapeCustomerWithdrawal($w) {
     $name = trim(($w['first_name'] ?? '') . ' ' . ($w['last_name'] ?? ''));
     $w['customer_name'] = $name !== '' ? $name : ($w['full_name'] ?? null);
     $w['date'] = $w['created_at'] ?? null;
+    $w['raw_status'] = $w['status'] ?? null;
+    $w['status'] = joadminNormalizeWithdrawalStatus($w['status'] ?? null);
     $w['type'] = 'customer';
     return $w;
 }
 function joadminFetchAdminWithdrawals($pdo, $limit, $pendingOnly) {
-    $sql = "SELECT * FROM admin_withdrawals" . ($pendingOnly ? " WHERE status = 'pending'" : "") . " ORDER BY id DESC LIMIT " . (int)$limit;
-    return array_map('joadminShapeAdminWithdrawal', $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC));
+    // True pending only: historical sent/done/declined rows are never
+    // relabelled pending. Status aliases are normalized in PHP so px and
+    // Primora admin agree even if old rows use requested/waiting/success.
+    $fetchLimit = $pendingOnly ? max((int)$limit, 1000) : (int)$limit;
+    $sql = "SELECT * FROM admin_withdrawals ORDER BY id DESC LIMIT " . $fetchLimit;
+    $rows = array_map('joadminShapeAdminWithdrawal', $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC));
+    if ($pendingOnly) $rows = array_values(array_filter($rows, 'joadminIsPendingWithdrawal'));
+    return array_slice($rows, 0, (int)$limit);
 }
 function joadminFetchCustomerWithdrawals($pdo, $limit, $pendingOnly) {
+    $fetchLimit = $pendingOnly ? max((int)$limit, 1000) : (int)$limit;
     $sql = "SELECT w.*, a.username, a.first_name, a.last_name FROM withdrawals w LEFT JOIN auth a ON w.user_id = a.tg_id"
-        . ($pendingOnly ? " WHERE w.status = 'pending'" : "") . " ORDER BY w.id DESC LIMIT " . (int)$limit;
-    return array_map('joadminShapeCustomerWithdrawal', $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC));
+        . " ORDER BY w.id DESC LIMIT " . $fetchLimit;
+    $rows = array_map('joadminShapeCustomerWithdrawal', $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC));
+    if ($pendingOnly) $rows = array_values(array_filter($rows, 'joadminIsPendingWithdrawal'));
+    return array_slice($rows, 0, (int)$limit);
 }
 function joadminFetchResellerDeposits($pdo, $limit) {
     ensureResellerDepositsTable($pdo);
@@ -528,7 +552,9 @@ if ($method === 'GET' && (in_array($route, $joadminRoutes, true)
                 'withdrawal_requests' => $resellerPending,
                 'withdrawals' => $resellerPending,
                 'customer_withdrawal_requests' => $customerPending,
+                'pending_count' => count($resellerPending),
                 'pending_total' => array_sum(array_column($resellerPending, 'amount')),
+                'customer_pending_count' => count($customerPending),
                 'customer_pending_total' => array_sum(array_column($customerPending, 'amount')),
             ]));
         } else { // joadmin/history combined
@@ -853,8 +879,26 @@ if ($route === '/admin/settings' && $method === 'POST') {
                 $stmt->execute(['discount_source', 'manual', 'manual']);
             }
         }
-        echo json_encode(['success' => true,
-            'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
+        $pricing = [];
+        if (in_array($key, ['discount_percent', 'profit_percent', 'rate_multiplier'], true)) {
+            $stmt = $pdo->query("SELECT setting_key, setting_value FROM settings WHERE setting_key IN ('profit_percent','rate_multiplier','min_rate_multiplier','discount_percent','discount_source')");
+            $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+            $mult = resolvePrimoraMultipliers($rows['rate_multiplier'] ?? null, $rows['min_rate_multiplier'] ?? null);
+            $profit = isset($rows['profit_percent']) && is_numeric($rows['profit_percent']) ? (float)$rows['profit_percent'] : $mult['profit_percent'];
+            $manualDiscount = isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0;
+            $requestedDiscount = function_exists('primoraHbEffectiveDiscount') ? primoraHbEffectiveDiscount($pdo, $manualDiscount, $identity['reseller_id']) : $manualDiscount;
+            $pricing = [
+                'profit_percent' => $profit,
+                'manual_discount_percent' => $manualDiscount,
+                'discount_percent' => $requestedDiscount,
+                'effective_discount_percent' => primoraEffectiveCustomerDiscountPercent($profit, $requestedDiscount),
+                'max_discount_percent' => primoraMaxCustomerDiscountPercent($profit),
+                'discount_capped' => primoraEffectiveCustomerDiscountPercent($profit, $requestedDiscount) < $requestedDiscount - 0.000000001,
+                'discount_source' => $rows['discount_source'] ?? 'manual',
+            ];
+        }
+        echo json_encode(array_merge(['success' => true], $pricing, [
+            'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]));
         exit;
     } catch (Exception $e) {
         http_response_code(500);
@@ -911,13 +955,21 @@ if ($route === '/admin/reseller/status' && $method === 'GET') {
               WHERE setting_key IN (
                   'total_deposit',
                   'min_rate_multiplier',
-                  'rate_multiplier'
+                  'rate_multiplier',
+                  'profit_percent',
+                  'discount_percent',
+                  'discount_source'
               )"
         );
 
         $rows = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
 
         $mult = resolvePrimoraMultipliers($rows['rate_multiplier'] ?? null, $rows['min_rate_multiplier'] ?? null);
+        $profitPercent = isset($rows['profit_percent']) && is_numeric($rows['profit_percent']) ? (float)$rows['profit_percent'] : $mult['profit_percent'];
+        $manualDiscount = isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0;
+        $requestedDiscount = function_exists('primoraHbEffectiveDiscount')
+            ? primoraHbEffectiveDiscount($pdo, $manualDiscount, primoraHbResellerId())
+            : $manualDiscount;
         echo json_encode([
             'success' => true,
             'reseller_balance' => $resellerBalance,
@@ -928,12 +980,15 @@ if ($route === '/admin/reseller/status' && $method === 'GET') {
             'base_cost_multiplier' => $mult['base_cost_multiplier'],
             'rate_multiplier' => $mult['rate_multiplier'],
             'sell_multiplier' => $mult['sell_multiplier'],
-            'profit_percent' => $mult['profit_percent'],
-            'admin_margin_percent' => $mult['admin_margin_percent'],
+            'profit_percent' => $profitPercent,
+            'admin_margin_percent' => $profitPercent,
             'profit_label' => 'Profit %',
-            'discount_percent' => isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0,
-            'effective_discount_percent' => primoraEffectiveCustomerDiscountPercent($mult['profit_percent'], isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0),
-            'max_discount_percent' => primoraMaxCustomerDiscountPercent($mult['profit_percent']),
+            'manual_discount_percent' => $manualDiscount,
+            'discount_percent' => $requestedDiscount,
+            'effective_discount_percent' => primoraEffectiveCustomerDiscountPercent($profitPercent, $requestedDiscount),
+            'max_discount_percent' => primoraMaxCustomerDiscountPercent($profitPercent),
+            'discount_capped' => primoraEffectiveCustomerDiscountPercent($profitPercent, $requestedDiscount) < $requestedDiscount - 0.000000001,
+            'discount_source' => $requestedDiscount !== $manualDiscount ? 'holiday' : ($rows['discount_source'] ?? 'manual'),
             'discount_label' => 'Discount % off customer price'
         ]);
 
