@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS holidays (
     slug VARCHAR(80) NULL,
     name VARCHAR(255) NOT NULL,
     emoji VARCHAR(16) NULL,
-    discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0, -- percent of profit only
+    discount_percent DECIMAL(5,2) NOT NULL DEFAULT 0, -- real percent off gross customer price, capped at profit
     status VARCHAR(32) NOT NULL DEFAULT 'inactive',   -- inactive|scheduled|active|expired
     start_date DATETIME NULL,
     end_date DATETIME NULL,
