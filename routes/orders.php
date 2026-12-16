@@ -21,110 +21,16 @@ function getAuthUserIdFromRequest($requestData) {
 
 // ─── ROUTE: /orders/stream (GET - Server-Sent Events) ─────────────────────
 if ($route === '/orders/stream') {
-    // Disable time limits for this connection (if permitted by server configuration)
-    @set_time_limit(60);
-    
+    // One-shot compatibility endpoint for old clients. The old 45s SSE
+    // loop held a backend worker per open app and starved categories,
+    // auth and deposits. New frontend polls orders only on History.
     header('Content-Type: text/event-stream');
     header('Cache-Control: no-cache, no-transform');
-    header('Connection: keep-alive');
     header('X-Accel-Buffering: no');
-    
-    // Turn off output buffering
-    if (ob_get_level()) ob_end_clean();
-    
     $tgId = getAuthUserIdFromRequest($requestData);
-    if (!$tgId) {
-        http_response_code(401);
-        exit;
-    }
-    
-    echo "data: " . json_encode(['type' => 'CONNECTED']) . "\n\n";
-    flush();
-    
-    $lastOrderStates = [];
-    
-    // Initial fetch of user's active orders to baseline their state
-    try {
-        $stmt = $pdo->prepare("SELECT id, api_order_id, status, start_count, remains FROM orders WHERE user_id = :user_id");
-        $stmt->execute(['user_id' => $tgId]);
-        $orders = $stmt->fetchAll();
-        foreach ($orders as $o) {
-            $lastOrderStates[(int)$o['id']] = [
-                'status' => $o['status'],
-                'start_count' => (int)$o['start_count'],
-                'remains' => (int)$o['remains']
-            ];
-        }
-    } catch (Exception $e) {}
-    
-    // Run SSE loop for ~45 seconds, then instruct frontend to reconnect
-    $endTime = time() + 45;
-    while (time() < $endTime) {
-        // Sleep 4 seconds to be gentle on database connections
-        sleep(4);
-        
-        // Check if client disconnected
-        if (connection_aborted()) {
-            break;
-        }
-        
-        try {
-            $stmt = $pdo->prepare("SELECT id, api_order_id, status, start_count, remains FROM orders WHERE user_id = :user_id");
-            $stmt->execute(['user_id' => $tgId]);
-            $currentOrders = $stmt->fetchAll();
-            
-            foreach ($currentOrders as $co) {
-                $dbId = (int)$co['id'];
-                $apiOrderId = (int)$co['api_order_id'];
-                $status = $co['status'];
-                $startCount = (int)$co['start_count'];
-                $remains = (int)$co['remains'];
-                
-                if (!isset($lastOrderStates[$dbId])) {
-                    // New order added! (usually caught by place endpoint, but send update anyway)
-                    $lastOrderStates[$dbId] = [
-                        'status' => $status,
-                        'start_count' => $startCount,
-                        'remains' => $remains
-                    ];
-                } elseif ($lastOrderStates[$dbId]['status'] !== $status || 
-                          $lastOrderStates[$dbId]['start_count'] !== $startCount || 
-                          $lastOrderStates[$dbId]['remains'] !== $remains) {
-                    
-                    // State changed, send SSE message
-                    $lastOrderStates[$dbId] = [
-                        'status' => $status,
-                        'start_count' => $startCount,
-                        'remains' => $remains
-                    ];
-                    
-                    $payload = [
-                        'type' => 'ORDER_UPDATED',
-                        'order' => [
-                            'id' => $dbId,
-                            'api_order_id' => $apiOrderId,
-                            'status' => $status,
-                            'start_count' => $startCount,
-                            'remains' => $remains
-                        ],
-                        'refunded' => in_array($status, ['canceled', 'cancelled', 'refunded', 'failed', 'partial'])
-                    ];
-                    
-                    echo "data: " . json_encode($payload) . "\n\n";
-                    flush();
-                }
-            }
-        } catch (Exception $e) {
-            // Keep going on DB error
-        }
-        
-        // Keep-alive heartbeat
-        echo ": keepalive\n\n";
-        flush();
-    }
-    
-    // Request reconnect
-    echo "data: " . json_encode(['type' => 'RECONNECT', 'reason' => 'timeout']) . "\n\n";
+    if (!$tgId) { http_response_code(401); exit; }
+    echo "retry: 30000\n";
+    echo "data: " . json_encode(['type' => 'RECONNECT', 'reason' => 'polling']) . "\n\n";
     flush();
     exit;
 }
