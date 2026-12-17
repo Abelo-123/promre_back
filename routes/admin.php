@@ -18,34 +18,48 @@ function syncActiveHolidayToSettings($pdo) {
     }
 }
 
-function getEffectiveAdminPassword($pdo) {
+// Stored admin_password is a password_hash after a change. Before any
+// change it may be legacy plain text, or absent (env/default fallback),
+// so existing login keeps working until the admin changes it. Once a
+// hash is saved, the old/default/fallback password no longer matches.
+function getStoredAdminPassword($pdo) {
     try {
         $stmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'admin_password' LIMIT 1");
         $row = $stmt->fetch();
         if ($row && !empty($row['setting_value'])) {
-            return $row['setting_value'];
+            return (string)$row['setting_value'];
         }
     } catch (Exception $e) {}
-    return getenv('ADMIN_PASSWORD') ?: 'primora2026';
+    return '';
 }
-
-function verifyAdminAuth($pdo) {
+function verifyAdminPasswordValue($pdo, $provided) {
+    $provided = (string)$provided;
+    if ($provided === '') return false;
+    $stored = getStoredAdminPassword($pdo);
+    if ($stored !== '') {
+        $info = password_get_info($stored);
+        if (!empty($info['algo'])) return password_verify($provided, $stored);
+        return hash_equals($stored, $provided);
+    }
+    return hash_equals((string)(getenv('ADMIN_PASSWORD') ?: 'primora2026'), $provided);
+}
+function providedAdminPasswordFromHeader() {
     $headers = getallheaders();
     $authHeader = $headers['Authorization'] ?? $headers['authorization'] ?? '';
-    $adminPass = getEffectiveAdminPassword($pdo);
-
     $providedPass = '';
     if (preg_match('/Bearer\s+(.*)$/i', $authHeader, $matches)) {
         $providedPass = trim($matches[1]);
         if (strpos($providedPass, ':') !== false) {
-            $parts = explode(':', $providedPass);
-            if (count($parts) >= 2) {
-                $providedPass = $parts[1];
-            }
+            $parts = explode(':', $providedPass, 2);
+            if (count($parts) >= 2) $providedPass = $parts[1];
         }
     }
+    return $providedPass;
+}
 
-    if (!$providedPass || $providedPass !== $adminPass) {
+function verifyAdminAuth($pdo) {
+    $providedPass = providedAdminPasswordFromHeader();
+    if (!verifyAdminPasswordValue($pdo, $providedPass)) {
         http_response_code(401);
         echo json_encode(['error' => 'Unauthorized']);
         exit;
@@ -220,10 +234,11 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 // Public route: /admin/login
 if ($route === '/admin/login' && $method === 'POST') {
-    $password = $requestData['password'] ?? '';
-    $adminPass = getEffectiveAdminPassword($pdo);
-    if ($password === $adminPass) {
-        echo json_encode(['success' => true, 'token' => $adminPass]);
+    $password = (string)($requestData['password'] ?? '');
+    if (verifyAdminPasswordValue($pdo, $password)) {
+        // Token stays the password the admin typed (existing client
+        // behavior). After a password change the old token stops working.
+        echo json_encode(['success' => true, 'token' => $password]);
         exit;
     } else {
         http_response_code(401);
@@ -398,8 +413,8 @@ function joadminResellerSettings($pdo) {
     $storedDiscount = isset($rows['discount_percent']) && is_numeric($rows['discount_percent']) ? (float)$rows['discount_percent'] : 0.0;
     $requestedDiscount = function_exists('primoraHbEffectiveDiscount') ? primoraHbEffectiveDiscount($pdo, $storedDiscount, $resellerId) : $storedDiscount;
     $scoped = primoraScopedSettingsFromRows($rows, $resellerId);
-    $brandPrimary = normalizeBrandColor($scoped['brand_primary_color'] ?? '#ffd700', '#ffd700');
-    $brandSecondary = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
+    $brandPrimary = normalizeBrandColor($scoped['brand_primary_color'] ?? '#2481cc', '#2481cc');
+    $brandSecondary = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#5b8def', '#5b8def');
     $customization = normalizePrimoraCustomization($scoped['app_customization'] ?? null);
     $summary = primoraCustomizationSummary($customization, $brandPrimary, $brandSecondary);
     return [
@@ -595,7 +610,7 @@ if ($route === '/admin/scheduler/run-due' && $method === 'POST') {
     }
     $secretOk = $schedulerSecret !== '' && $providedSecret !== ''
         && hash_equals($schedulerSecret, $providedSecret);
-    $adminOk = $providedPass !== '' && hash_equals(getEffectiveAdminPassword($pdo), $providedPass);
+    $adminOk = verifyAdminPasswordValue($pdo, $providedPass);
     if (!$secretOk && !$adminOk) {
         http_response_code(401);
         echo json_encode(['success' => false, 'error' => 'Unauthorized']);
@@ -707,6 +722,7 @@ if ($route === '/admin/settings' && $method === 'GET') {
                 && strpos($existingKey, ':') !== false) unset($settings[$existingKey]);
         }
         unset($settings['discount_source']);
+        unset($settings['admin_password']); // never send password or hash to the browser
         try {
             $activeHoliday = primoraHbActiveHoliday($pdo, $identity['reseller_id']);
             $settings['holiday_active'] = $activeHoliday !== null;
@@ -736,8 +752,8 @@ if ($route === '/admin/settings' && $method === 'GET') {
         if (!isset($settings['user_can_order'])) $settings['user_can_order'] = '1';
         if (!isset($settings['marquee_text'])) $settings['marquee_text'] = 'Welcome to Primora!';
         if (!isset($settings['top_services_ids'])) $settings['top_services_ids'] = '';
-        $settings['brand_primary_color'] = normalizeBrandColor($scoped['brand_primary_color'] ?? '#ffd700', '#ffd700');
-        $settings['brand_secondary_color'] = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#00f5d4', '#00f5d4');
+        $settings['brand_primary_color'] = normalizeBrandColor($scoped['brand_primary_color'] ?? '#2481cc', '#2481cc');
+        $settings['brand_secondary_color'] = normalizeBrandColor($scoped['brand_secondary_color'] ?? '#5b8def', '#5b8def');
         $settings['customization'] = normalizePrimoraCustomization($scoped['app_customization'] ?? null);
         unset($settings['app_customization']);
         $settings['reseller_id'] = $identity['reseller_id'];
@@ -778,11 +794,16 @@ if ($route === '/admin/settings' && $method === 'POST') {
                 'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
             exit;
         }
+        if ($key === 'admin_password') {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Use Settings, Change Admin Password, with your current password.']);
+            exit;
+        }
         if ($key === 'brand_primary_color' || $key === 'brand_secondary_color') {
             $color = strtolower(trim((string)$val));
             if (!preg_match('/^#[0-9a-f]{6}$/', $color)) {
                 http_response_code(422);
-                echo json_encode(['success' => false, 'error' => 'Brand color must be a hex color like #ffd700',
+                echo json_encode(['success' => false, 'error' => 'Brand color must be a hex color like #2481cc',
                     'reseller_id' => $identity['reseller_id'], 'reseller_name' => $identity['reseller_name']]);
                 exit;
             }
@@ -924,20 +945,45 @@ if ($route === '/admin/reseller/low-balance-alert/test' && $method === 'POST') {
 
 // ─── Change Password ──────────────────────────────────────────────────
 if ($route === '/admin/change-password' && $method === 'POST') {
+    // Admin auth already checked above (verifyAdminAuth). Current
+    // password is checked again here. Only a hash is saved.
     try {
-        $newPass = trim($requestData['newPassword'] ?? '');
-        if (!$newPass) {
+        $currentPass = (string)($requestData['currentPassword'] ?? '');
+        $newPass = (string)($requestData['newPassword'] ?? '');
+        $confirmPass = (string)($requestData['confirmPassword'] ?? '');
+        if ($currentPass === '' || $newPass === '' || $confirmPass === '') {
             http_response_code(400);
-            echo json_encode(['error' => 'New password required']);
+            echo json_encode(['success' => false, 'error' => 'Enter current password, new password, and confirm new password.']);
             exit;
         }
+        if (!verifyAdminPasswordValue($pdo, $currentPass)) {
+            http_response_code(401);
+            echo json_encode(['success' => false, 'error' => 'Current password is wrong. Password was not changed.']);
+            exit;
+        }
+        if (strlen($newPass) < 8) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'New password must be at least 8 characters.']);
+            exit;
+        }
+        if (!hash_equals($newPass, $confirmPass)) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'New password and confirm password do not match.']);
+            exit;
+        }
+        if (hash_equals($newPass, $currentPass)) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'error' => 'New password must be different from current password.']);
+            exit;
+        }
+        $hash = password_hash($newPass, PASSWORD_DEFAULT);
         $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('admin_password', ?) ON DUPLICATE KEY UPDATE setting_value = ?");
-        $stmt->execute([$newPass, $newPass]);
-        echo json_encode(['success' => true]);
+        $stmt->execute([$hash, $hash]);
+        echo json_encode(['success' => true, 'message' => 'Admin password changed. Use the new password next time you log in.']);
         exit;
     } catch (Exception $e) {
         http_response_code(500);
-        echo json_encode(['error' => 'Failed to change password']);
+        echo json_encode(['success' => false, 'error' => 'Failed to change password. Password was not changed.']);
         exit;
     }
 }

@@ -20,21 +20,29 @@ function normalizeCustomerWithdrawalMethod($raw) {
 }
 
 function requireWithdrawAdminAuth($pdo) {
-    $adminPass = null;
+    $stored = '';
     try {
         $stmt = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'admin_password' LIMIT 1");
         $row = $stmt->fetch();
-        if ($row && !empty($row['setting_value'])) $adminPass = $row['setting_value'];
+        if ($row && !empty($row['setting_value'])) $stored = (string)$row['setting_value'];
     } catch (Exception $e) {}
-    if (!$adminPass) $adminPass = getenv('ADMIN_PASSWORD') ?: 'primora2026';
     $headers = getallheaders();
     $auth = $headers['Authorization'] ?? $headers['authorization'] ?? '';
     $provided = '';
     if (preg_match('/Bearer\s+(.*)$/i', $auth, $m)) {
         $provided = trim($m[1]);
-        if (strpos($provided, ':') !== false) { $parts=explode(':',$provided); if(count($parts)>=2) $provided=$parts[1]; }
+        if (strpos($provided, ':') !== false) { $parts=explode(':',$provided,2); if(count($parts)>=2) $provided=$parts[1]; }
     }
-    if (!$provided || !hash_equals((string)$adminPass, $provided)) {
+    $ok = false;
+    if ($provided !== '') {
+        if ($stored !== '') {
+            $info = password_get_info($stored);
+            $ok = !empty($info['algo']) ? password_verify($provided, $stored) : hash_equals($stored, $provided);
+        } else {
+            $ok = hash_equals((string)(getenv('ADMIN_PASSWORD') ?: 'primora2026'), $provided);
+        }
+    }
+    if (!$ok) {
         http_response_code(401);
         echo json_encode(['success'=>false,'error'=>'Unauthorized']);
         exit;

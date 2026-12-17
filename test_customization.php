@@ -439,4 +439,20 @@ check('buttons canonical both modes',
     && array_column($buttons['appearance']['light']['depositPresets'], 'amount') === [1000, 100, 250, 500]);
 check('buttons round trip', normalizePrimoraCustomization(json_encode($buttons)) === $buttons);
 
+// Reset/default = standard users design in both modes.
+$reset = normalizePrimoraCustomization(null);
+check('reset standard design', $reset['historyTemplate'] === 'original-panel'
+    && $reset['shapes']['social'] === 'rounded'
+    && $reset['news']['mode'] === 'scrolling' && $reset['profileButton']['visible'] === true
+    && $reset['invite']['enabled'] === true
+    && count(array_filter($reset['socials'], function ($x) { return $x['visible']; })) === 8
+    && array_column($reset['depositPresets'], 'amount') === [10, 100, 1000, 10000]
+    && $reset['appearance']['dark']['brandPrimaryColor'] === '#2481cc'
+    && $reset['appearance']['light']['brandPrimaryColor'] === '#2481cc'
+    && $reset['appearance']['dark']['layout']['pageStyles']['order']['bg'] === '#181824'
+    && $reset['appearance']['light']['layout']['pageStyles']['order']['bg'] === '#f4f4f6'
+    && $reset['appearance']['dark']['tabs'][0]['activeColor'] === '#2481cc'
+    && $reset['appearance']['light']['tabs'][0]['activeColor'] === '#2481cc'
+    && $reset['appearance']['dark']['tabs'][0]['height'] === 56);
+
 echo "All customization tests passed\n";

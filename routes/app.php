@@ -63,10 +63,10 @@ if ($route === '/app/settings') {
             'marqueeText' => 'Welcome to Primora SMM!',
             'topServicesIds' => '',
             'botUsername' => 'Primora444_bot',
-            'brandPrimaryColor' => '#ffd700',
-            'brand_secondary_color' => '#00f5d4',
-            'brandSecondaryColor' => '#00f5d4',
-            'brand_primary_color' => '#ffd700',
+            'brandPrimaryColor' => '#2481cc',
+            'brand_secondary_color' => '#5b8def',
+            'brandSecondaryColor' => '#5b8def',
+            'brand_primary_color' => '#2481cc',
             'customization' => primoraCustomizationDefaults(),
             'reseller_id' => $resellerId,
             'resellerId' => $resellerId,
@@ -99,11 +99,11 @@ if ($route === '/app/settings') {
         }
 
         if ($scoped['brand_primary_color'] !== null) {
-            $settings['brand_primary_color'] = normalizeBrandColor($scoped['brand_primary_color'], '#ffd700');
+            $settings['brand_primary_color'] = normalizeBrandColor($scoped['brand_primary_color'], '#2481cc');
             $settings['brandPrimaryColor'] = $settings['brand_primary_color'];
         }
         if ($scoped['brand_secondary_color'] !== null) {
-            $settings['brand_secondary_color'] = normalizeBrandColor($scoped['brand_secondary_color'], '#00f5d4');
+            $settings['brand_secondary_color'] = normalizeBrandColor($scoped['brand_secondary_color'], '#5b8def');
             $settings['brandSecondaryColor'] = $settings['brand_secondary_color'];
         }
         if ($scoped['app_customization'] !== null) {
@@ -226,15 +226,15 @@ if ($route === '/app/settings') {
             'marqueeText' => '',
             'topServicesIds' => '',
             'botUsername' => 'Primora444_bot',
-            'brandPrimaryColor' => '#ffd700',
-            'brand_primary_color' => '#ffd700',
-            'brandSecondaryColor' => '#00f5d4',
-            'brand_secondary_color' => '#00f5d4',
+            'brandPrimaryColor' => '#2481cc',
+            'brand_primary_color' => '#2481cc',
+            'brandSecondaryColor' => '#5b8def',
+            'brand_secondary_color' => '#5b8def',
             'reseller_id' => $resellerId,
             'resellerId' => $resellerId,
             'reseller_name' => $resellerName,
             'resellerName' => $resellerName,
-            'theme' => primoraCustomizationSummary(primoraCustomizationDefaults(), '#ffd700', '#00f5d4')
+            'theme' => primoraCustomizationSummary(primoraCustomizationDefaults(), '#2481cc', '#5b8def')
         ]);
     }
     exit;
